@@ -219,6 +219,9 @@ For **each** table of numbers in the paper, record:
 # Identity + crypto microbenches (explicit ZK names — see §E-1)
 go test ./test/benchmark -bench='BenchmarkCredentialIssuanceClassical|BenchmarkCredentialVerificationClassical|BenchmarkPseudonymDerivationClassical|BenchmarkZKProofGenerationClassical|BenchmarkZKProofVerificationClassical|BenchmarkEndToEndFlowClassical|BenchmarkProtocolFlowWithParticipants|BenchmarkRelayRouterForward' -benchmem -count=5 -benchtime=3s
 
+# Relay vs legacy sum comparison (E-5; -benchtime=20x keeps warning volume manageable)
+go test ./test/benchmark -bench=BenchmarkRelayVsLegacySum -benchmem -benchtime=20x -count=5
+
 # Relay integration (correctness + privacy tests)
 go test ./test/integration -run 'Relay|Beaver|Range' -count=1 -timeout=0 -v
 
@@ -256,7 +259,7 @@ go test ./test/integration -run 'OT|Gilboa|IKNP' -count=1 -timeout=0
 | R-1 | Environment | ✓ | Template §R-1 |
 | R-2 | Commands | ✓ | §R-2 block |
 
-**STRONG:** E-3, E-4, E-5, OT tests, extended random trials (C-1).  
+**STRONG (done):** E-3, E-4, E-5 (`BenchmarkRelayVsLegacySum` — see §E-5 and §8), OT tests, extended random trials (C-1).
 **GOOD:** C-3 (abort).
 
 ---
@@ -283,7 +286,7 @@ Use this table so evaluation text in the paper **does not contradict** other rep
 ## 8. Results log (fill before submission)
 
 **Machine:** Windows 11 Home, AMD Ryzen 5 4600H, 12 logical cores, go1.25.6 windows/amd64
-**Commit:** *(no git — add `git rev-parse HEAD` when versioned)*
+**Commit:** `fadda14` (`git rev-parse HEAD` → `fadda14...`; run `git log --oneline -1` in repo root to verify)
 **Raw outputs archived in:** `results/` (dated 2026-03-21)
 
 | Item | Command | Outcome |
@@ -295,8 +298,9 @@ Use this table so evaluation text in the paper **does not contradict** other rep
 | E-2 | `BenchmarkProtocolFlowWithParticipants\|BenchmarkRelayRouterForward` (`-count=5 -benchtime=3s`) → `results/bench_e2_2026-03-21.txt` | **PASS** — admission-phase scaling: n=2 24 ms, n=5 64 ms, n=10 134 ms, n=20 277 ms, n=50 921 ms, n=100 3.5 s; relay `Router.Forward` ~2.1 µs (see §E-2 caveat: admission path only, not full relay E2E) |
 | E-3 | `BenchmarkBeaver\|BenchmarkMPCExecution` (`-count=5 -benchtime=3s`) → `results/bench_e3_2026-03-21.txt` | **PASS** — Beaver gen n=2/1-triple 15 µs; MPC sum n=5 452 µs, n=100 107 ms; MPC product n=5 3.2 ms, n=100 25 s |
 | E-4 | `BenchmarkMessageSizes` (`-count=5`) → `results/bench_e4_2026-03-21.txt` | **PASS** — credential 868 B; pseudonym 48 B; ZK cred proof 1238 B; ZK total (cred+deriv+unique) 1902 B; pseudonym submission 2835 B |
+| E-5 | `BenchmarkRelayVsLegacySum` (`-benchtime=20x -count=5`) → `results/bench_e5_2026-03-21.txt` | **PASS** — relay (SumParticipantEngine) vs legacy (SecureMPCEngine) in-memory sum: n=2 relay ~25 µs / legacy ~74 µs; n=5 relay ~98 µs / legacy ~251 µs; n=10 relay ~411 µs / legacy ~568 µs. Relay path provides coordinator privacy; legacy does not. Both paths scale O(n²) in messages/shares. |
 | C-1 | `go test ./test/integration -run 'Relay\|Beaver\|Range' -count=1 -timeout=0` | **PASS** — relay, Beaver, range; OT/IKNP tests also match this regex |
-| C-2 | `go test ./... -count=1 -timeout=0` → `results/test_output_2026-03-21.txt` | **PASS** — all packages: transport (1.0 s), benchmark (0.8 s), integration (249 s), unit + sub-packages (0.5–2.2 s); `?` on cmd/* and no-test packages is normal |
+| C-2 | `go test ./... -count=1 -timeout=0` → `results/test_output_2026-03-21.txt` | **PASS** — all packages: transport (1.0 s), benchmark (0.8 s), integration (249 s), unit + sub-packages (0.5–2.2 s); `?` on cmd/* and no-test packages is normal. Commit: `fadda14` |
 | C-3 | `TestRelayAbortSignal` | **PASS** (included in C-1 batch) |
 
 ---
