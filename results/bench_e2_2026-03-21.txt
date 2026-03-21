@@ -1,0 +1,41 @@
+goos: windows
+goarch: amd64
+pkg: umpc/test/benchmark
+cpu: AMD Ryzen 5 4600H with Radeon Graphics         
+BenchmarkProtocolFlowWithParticipants/Participants_2-12         	     170	  20090166 ns/op	   86603 B/op	    1134 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_2-12         	     176	  20277747 ns/op	   86527 B/op	    1133 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_2-12         	     140	  25225488 ns/op	   86662 B/op	    1132 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_2-12         	     169	  29117801 ns/op	   86560 B/op	    1133 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_2-12         	     120	  26222216 ns/op	   87057 B/op	    1134 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_5-12         	      54	  62321631 ns/op	  217992 B/op	    2850 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_5-12         	      50	  65174972 ns/op	  219122 B/op	    2855 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_5-12         	      54	  64843356 ns/op	  219078 B/op	    2853 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_5-12         	      54	  63877015 ns/op	  218320 B/op	    2853 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_5-12         	      52	  64355831 ns/op	  219120 B/op	    2856 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_10-12        	      24	 136368825 ns/op	  445519 B/op	    5781 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_10-12        	      24	 135540171 ns/op	  445591 B/op	    5779 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_10-12        	      26	 136743385 ns/op	  444008 B/op	    5772 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_10-12        	      26	 131018400 ns/op	  443352 B/op	    5772 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_10-12        	      27	 130964663 ns/op	  443085 B/op	    5765 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_20-12        	      14	 256440921 ns/op	  912585 B/op	   11779 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_20-12        	      12	 284149558 ns/op	  922020 B/op	   11861 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_20-12        	      12	 281238433 ns/op	  919965 B/op	   11858 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_20-12        	      12	 289333417 ns/op	  918632 B/op	   11862 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_20-12        	      12	 277344458 ns/op	  921476 B/op	   11867 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_50-12        	       4	 898733775 ns/op	 2636684 B/op	   33092 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_50-12        	       4	 889032325 ns/op	 2636804 B/op	   33084 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_50-12        	       3	1012617667 ns/op	 2787821 B/op	   34680 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_50-12        	       4	 920787900 ns/op	 2628484 B/op	   33060 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_50-12        	       4	 885983625 ns/op	 2630542 B/op	   33070 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_100-12       	       1	3531225400 ns/op	 8783584 B/op	  102992 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_100-12       	       1	3484132200 ns/op	 8769248 B/op	  102988 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_100-12       	       1	3461247000 ns/op	 8759048 B/op	  102911 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_100-12       	       1	3616748700 ns/op	 8776912 B/op	  102984 allocs/op
+BenchmarkProtocolFlowWithParticipants/Participants_100-12       	       1	3458183800 ns/op	 8792248 B/op	  102976 allocs/op
+BenchmarkRelayRouterForward-12                                  	 1693260	      2183 ns/op	    3452 B/op	       0 allocs/op
+BenchmarkRelayRouterForward-12                                  	 1517388	      2347 ns/op	    3853 B/op	       0 allocs/op
+BenchmarkRelayRouterForward-12                                  	 1620310	      2074 ns/op	    3608 B/op	       0 allocs/op
+BenchmarkRelayRouterForward-12                                  	 1610846	      2075 ns/op	    3629 B/op	       0 allocs/op
+BenchmarkRelayRouterForward-12                                  	 1671926	      1922 ns/op	    3496 B/op	       0 allocs/op
+PASS
+ok  	umpc/test/benchmark	238.196s

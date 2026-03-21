@@ -1,0 +1,268 @@
+package benchmark_test
+
+import (
+	"crypto/rand"
+	"math"
+	"testing"
+
+	"umpc/internal/core/crypto/classical"
+	"umpc/internal/identity/credential"
+	"umpc/internal/identity/pseudonym"
+	"umpc/internal/identity/zkproof"
+)
+
+// BenchmarkUnlinkabilityEntropy measures entropy of pseudonyms for unlinkability verification
+// Higher entropy indicates better unlinkability
+func BenchmarkUnlinkabilityEntropy(b *testing.B) {
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		b.Fatalf("Failed to generate issuer key pair: %v", err)
+	}
+
+	numUsers := 100
+	numSessions := 10
+
+	pseudonymBytes := make([][]byte, numUsers*numSessions)
+	idx := 0
+
+	for user := 0; user < numUsers; user++ {
+		userID := make([]byte, 32)
+		rand.Read(userID)
+		attributes := []byte("authorized")
+		expiryTime := int64(9999999999)
+
+		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+		if err != nil {
+			b.Fatalf("Failed to issue credential: %v", err)
+		}
+
+		var secretKey [32]byte
+		copy(secretKey[:], cred.SecretKey[:])
+
+		for session := 0; session < numSessions; session++ {
+			sessionID := make([]byte, 32)
+			rand.Read(sessionID)
+
+			_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+			if err != nil {
+				b.Fatalf("Failed to derive pseudonym: %v", err)
+			}
+
+			pidBytes, err := classical.G1ToBytes(derivData.Pseudonym)
+			if err != nil {
+				b.Fatalf("Failed to serialize pseudonym: %v", err)
+			}
+
+			pseudonymBytes[idx] = pidBytes[:48]
+			idx++
+		}
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		entropy := calculateEntropy(pseudonymBytes)
+		_ = entropy
+	}
+}
+
+// calculateEntropy calculates Shannon entropy of byte sequences
+func calculateEntropy(data [][]byte) float64 {
+	if len(data) == 0 {
+		return 0
+	}
+
+	freq := make(map[byte]int)
+	totalBytes := 0
+
+	for _, seq := range data {
+		for _, b := range seq {
+			freq[b]++
+			totalBytes++
+		}
+	}
+
+	entropy := 0.0
+	for _, count := range freq {
+		if count > 0 {
+			prob := float64(count) / float64(totalBytes)
+			entropy -= prob * math.Log2(prob)
+		}
+	}
+
+	return entropy
+}
+
+// BenchmarkSybilResistance measures duplicate detection effectiveness
+func BenchmarkSybilResistance(b *testing.B) {
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		b.Fatalf("Failed to generate issuer key pair: %v", err)
+	}
+
+	userID := make([]byte, 32)
+	rand.Read(userID)
+	attributes := []byte("authorized")
+	expiryTime := int64(9999999999)
+
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	if err != nil {
+		b.Fatalf("Failed to issue credential: %v", err)
+	}
+
+	var secretKey [32]byte
+	copy(secretKey[:], cred.SecretKey[:])
+	sessionID := []byte("sybil_test_session")
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		_, derivData1, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+		if err != nil {
+			b.Fatalf("Failed to derive pseudonym 1: %v", err)
+		}
+
+		_, derivData2, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+		if err != nil {
+			b.Fatalf("Failed to derive pseudonym 2: %v", err)
+		}
+
+		pid1Bytes, _ := classical.G1ToBytes(derivData1.Pseudonym)
+		pid2Bytes, _ := classical.G1ToBytes(derivData2.Pseudonym)
+
+		if string(pid1Bytes[:48]) != string(pid2Bytes[:48]) {
+			b.Fatal("Pseudonyms should be identical for same credential and session")
+		}
+	}
+}
+
+// BenchmarkZKProofSoundness measures ZK proof rejection rate for invalid proofs
+func BenchmarkZKProofSoundness(b *testing.B) {
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		b.Fatalf("Failed to generate issuer key pair: %v", err)
+	}
+
+	userID := []byte("soundness_test_user")
+	attributes := []byte("authorized")
+	expiryTime := int64(9999999999)
+
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	if err != nil {
+		b.Fatalf("Failed to issue credential: %v", err)
+	}
+
+	var secretKey [32]byte
+	copy(secretKey[:], cred.SecretKey[:])
+	sessionID := []byte("soundness_test_session")
+
+	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	if err != nil {
+		b.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+	pidG1 := derivData.Pseudonym
+
+	validProof, err := zkproof.GenerateCredProof(cred, pidG1, sessionID)
+	if err != nil {
+		b.Fatalf("Failed to generate valid proof: %v", err)
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	rejectionCount := 0
+
+	for i := 0; i < b.N; i++ {
+		invalidProof := *validProof
+
+		// pi_cred uses CommitmentGT + Response1; Commitment1 is nil. Corrupt G1 commitment
+		// when present (pi_deriv-style proofs); otherwise flip the Schnorr response scalar.
+		if invalidProof.Commitment1 != nil {
+			corruptedCommitBytes, err := classical.G1ToBytes(invalidProof.Commitment1)
+			if err != nil {
+				b.Fatalf("Failed to serialize commitment: %v", err)
+			}
+			corruptedCommitBytes[0] ^= 0xFF
+			corruptedCommitBytes[1] ^= 0xFF
+			corruptedCommit, err := classical.G1FromBytes(corruptedCommitBytes)
+			if err == nil {
+				invalidProof.Commitment1 = corruptedCommit
+			} else {
+				response1Bytes := classical.ScalarToBytes(invalidProof.Response1)
+				response1Bytes[0] ^= 0xFF
+				invalidScalar, err2 := classical.ScalarFromBytes(response1Bytes[:])
+				if err2 == nil {
+					invalidProof.Response1 = invalidScalar
+				}
+			}
+		} else {
+			response1Bytes := classical.ScalarToBytes(invalidProof.Response1)
+			response1Bytes[0] ^= 0xFF
+			corruptedResp, err := classical.ScalarFromBytes(response1Bytes[:])
+			if err != nil {
+				b.Fatalf("corrupt response: %v", err)
+			}
+			invalidProof.Response1 = corruptedResp
+		}
+
+		valid, err := zkproof.VerifyCredProof(&invalidProof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+		if err != nil || !valid {
+			rejectionCount++
+		}
+	}
+
+	b.ReportMetric(float64(rejectionCount), "rejections")
+	b.ReportMetric(float64(b.N-rejectionCount), "incorrect_acceptances")
+
+	if rejectionCount < b.N {
+		b.Logf("WARNING: %d invalid proofs were incorrectly accepted (soundness failure)", b.N-rejectionCount)
+	}
+}
+
+// BenchmarkZKProofCompleteness measures ZK proof acceptance rate for valid proofs
+func BenchmarkZKProofCompleteness(b *testing.B) {
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		b.Fatalf("Failed to generate issuer key pair: %v", err)
+	}
+
+	userID := []byte("completeness_test_user")
+	attributes := []byte("authorized")
+	expiryTime := int64(9999999999)
+
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	if err != nil {
+		b.Fatalf("Failed to issue credential: %v", err)
+	}
+
+	var secretKey [32]byte
+	copy(secretKey[:], cred.SecretKey[:])
+	sessionID := []byte("completeness_test_session")
+
+	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	if err != nil {
+		b.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+	pidG1 := derivData.Pseudonym
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	acceptanceCount := 0
+
+	for i := 0; i < b.N; i++ {
+		proof, err := zkproof.GenerateCredProof(cred, pidG1, sessionID)
+		if err != nil {
+			b.Fatalf("Failed to generate proof: %v", err)
+		}
+
+		valid, err := zkproof.VerifyCredProof(proof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+		if err == nil && valid {
+			acceptanceCount++
+		}
+	}
+
+	b.ReportMetric(float64(acceptanceCount), "acceptances")
+}

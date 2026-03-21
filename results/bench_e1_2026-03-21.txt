@@ -1,0 +1,36 @@
+goos: windows
+goarch: amd64
+pkg: umpc/test/benchmark
+cpu: AMD Ryzen 5 4600H with Radeon Graphics         
+BenchmarkCredentialIssuanceClassical-12        	    3248	   1070746 ns/op	    2864 B/op	      46 allocs/op
+BenchmarkCredentialIssuanceClassical-12        	    3348	   1051052 ns/op	    2862 B/op	      46 allocs/op
+BenchmarkCredentialIssuanceClassical-12        	    3410	   1048505 ns/op	    2862 B/op	      46 allocs/op
+BenchmarkCredentialIssuanceClassical-12        	    3511	   1044080 ns/op	    2862 B/op	      46 allocs/op
+BenchmarkCredentialIssuanceClassical-12        	    3537	   1069015 ns/op	    2862 B/op	      46 allocs/op
+BenchmarkCredentialVerificationClassical-12    	     704	   5180197 ns/op	    8666 B/op	      70 allocs/op
+BenchmarkCredentialVerificationClassical-12    	     687	   5203436 ns/op	    8667 B/op	      70 allocs/op
+BenchmarkCredentialVerificationClassical-12    	     700	   5195532 ns/op	    8667 B/op	      70 allocs/op
+BenchmarkCredentialVerificationClassical-12    	     696	   5265672 ns/op	    8674 B/op	      70 allocs/op
+BenchmarkCredentialVerificationClassical-12    	     704	   6394558 ns/op	    8667 B/op	      70 allocs/op
+BenchmarkEndToEndFlowClassical-12              	     316	  11223178 ns/op	   22906 B/op	     315 allocs/op
+BenchmarkEndToEndFlowClassical-12              	     312	  11265824 ns/op	   22907 B/op	     315 allocs/op
+BenchmarkEndToEndFlowClassical-12              	     277	  11922245 ns/op	   22900 B/op	     315 allocs/op
+BenchmarkEndToEndFlowClassical-12              	     292	  11384690 ns/op	   22908 B/op	     315 allocs/op
+BenchmarkEndToEndFlowClassical-12              	     321	  11266345 ns/op	   22904 B/op	     315 allocs/op
+BenchmarkPseudonymDerivationClassical-12       	    5241	    690194 ns/op	    2161 B/op	      41 allocs/op
+BenchmarkPseudonymDerivationClassical-12       	    5433	    694507 ns/op	    2161 B/op	      41 allocs/op
+BenchmarkPseudonymDerivationClassical-12       	    5212	    700340 ns/op	    2161 B/op	      41 allocs/op
+BenchmarkPseudonymDerivationClassical-12       	    5304	    709738 ns/op	    2161 B/op	      41 allocs/op
+BenchmarkPseudonymDerivationClassical-12       	    5139	    687949 ns/op	    2161 B/op	      41 allocs/op
+BenchmarkZKProofGenerationClassical-12         	     369	   9267279 ns/op	   17844 B/op	     229 allocs/op
+BenchmarkZKProofGenerationClassical-12         	     390	   9208444 ns/op	   17840 B/op	     228 allocs/op
+BenchmarkZKProofGenerationClassical-12         	     397	   9145998 ns/op	   17842 B/op	     228 allocs/op
+BenchmarkZKProofGenerationClassical-12         	     384	   9328304 ns/op	   17852 B/op	     229 allocs/op
+BenchmarkZKProofGenerationClassical-12         	     385	   9393476 ns/op	   17851 B/op	     229 allocs/op
+BenchmarkZKProofVerificationClassical-12       	     165	  21819075 ns/op	   30516 B/op	     283 allocs/op
+BenchmarkZKProofVerificationClassical-12       	     165	  21752074 ns/op	   30515 B/op	     283 allocs/op
+BenchmarkZKProofVerificationClassical-12       	     165	  21810636 ns/op	   30510 B/op	     282 allocs/op
+BenchmarkZKProofVerificationClassical-12       	     165	  21666278 ns/op	   30516 B/op	     283 allocs/op
+BenchmarkZKProofVerificationClassical-12       	     164	  21790974 ns/op	   30525 B/op	     283 allocs/op
+PASS
+ok  	umpc/test/benchmark	137.791s

@@ -1,0 +1,158 @@
+package credential
+
+import (
+	"crypto/sha256"
+	"errors"
+)
+
+const smtDepth = 256
+
+// SparseMerkleProof contains sibling hashes for a sparse Merkle path.
+type SparseMerkleProof struct {
+	Siblings [][32]byte
+}
+
+// SparseMerkleRoot computes the sparse Merkle root for the revocation list.
+// Leaves are indexed by revocation tags (256-bit), with value=1 for revoked entries.
+func (rl *RevocationList) SparseMerkleRoot() [32]byte {
+	tags := rl.GetAll()
+	levels, defaults := buildSparseMerkleLevels(tags)
+	if len(levels[smtDepth]) == 0 {
+		return defaults[smtDepth]
+	}
+	for _, root := range levels[smtDepth] {
+		return root
+	}
+	return defaults[smtDepth]
+}
+
+// SparseMerkleProof generates a sparse Merkle proof for the given tag.
+// Returns an error if the tag is revoked (membership proof is not allowed for non-revocation).
+func (rl *RevocationList) SparseMerkleProof(tag [32]byte) (*SparseMerkleProof, error) {
+	if rl.Contains(tag) {
+		return nil, errors.New("tag is revoked")
+	}
+	tags := rl.GetAll()
+	levels, defaults := buildSparseMerkleLevels(tags)
+
+	siblings := make([][32]byte, smtDepth)
+	idx := tag
+	for depth := 0; depth < smtDepth; depth++ {
+		siblingIdx := idx
+		flipLSB(&siblingIdx)
+		if level := levels[depth]; level != nil {
+			if siblingHash, ok := level[siblingIdx]; ok {
+				siblings[depth] = siblingHash
+			} else {
+				siblings[depth] = defaults[depth]
+			}
+		} else {
+			siblings[depth] = defaults[depth]
+		}
+		shiftRight1(&idx)
+	}
+
+	return &SparseMerkleProof{Siblings: siblings}, nil
+}
+
+// VerifySparseMerkleProof verifies a non-membership proof for the given tag.
+// The proof is valid if the leaf at tag is empty (value=0) under the provided root.
+func VerifySparseMerkleProof(tag [32]byte, proof *SparseMerkleProof, root [32]byte) bool {
+	if proof == nil || len(proof.Siblings) != smtDepth {
+		return false
+	}
+	curr := smtLeafHash(0x00)
+	idx := tag
+	for depth := 0; depth < smtDepth; depth++ {
+		sibling := proof.Siblings[depth]
+		if idxLSB(idx) == 0 {
+			curr = smtNodeHash(curr, sibling)
+		} else {
+			curr = smtNodeHash(sibling, curr)
+		}
+		shiftRight1(&idx)
+	}
+	return curr == root
+}
+
+func buildSparseMerkleLevels(tags [][32]byte) ([]map[[32]byte][32]byte, [smtDepth+1][32]byte) {
+	defaults := smtDefaultHashes()
+	levels := make([]map[[32]byte][32]byte, smtDepth+1)
+	levels[0] = make(map[[32]byte][32]byte, len(tags))
+	for _, tag := range tags {
+		levels[0][tag] = smtLeafHash(0x01)
+	}
+	for depth := 0; depth < smtDepth; depth++ {
+		nodes := levels[depth]
+		if len(nodes) == 0 {
+			levels[depth+1] = make(map[[32]byte][32]byte)
+			continue
+		}
+		next := make(map[[32]byte][32]byte, len(nodes))
+		visited := make(map[[32]byte]struct{}, len(nodes))
+		for idx, hash := range nodes {
+			if _, ok := visited[idx]; ok {
+				continue
+			}
+			siblingIdx := idx
+			flipLSB(&siblingIdx)
+			siblingHash, ok := nodes[siblingIdx]
+			if !ok {
+				siblingHash = defaults[depth]
+			}
+			var left, right [32]byte
+			if idxLSB(idx) == 0 {
+				left = hash
+				right = siblingHash
+			} else {
+				left = siblingHash
+				right = hash
+			}
+			parent := idx
+			shiftRight1(&parent)
+			next[parent] = smtNodeHash(left, right)
+			visited[idx] = struct{}{}
+			visited[siblingIdx] = struct{}{}
+		}
+		levels[depth+1] = next
+	}
+	return levels, defaults
+}
+
+func smtLeafHash(value byte) [32]byte {
+	return sha256.Sum256([]byte{0x00, value})
+}
+
+func smtNodeHash(left, right [32]byte) [32]byte {
+	buf := make([]byte, 0, 1+32+32)
+	buf = append(buf, 0x01)
+	buf = append(buf, left[:]...)
+	buf = append(buf, right[:]...)
+	return sha256.Sum256(buf)
+}
+
+func smtDefaultHashes() [smtDepth + 1][32]byte {
+	var defaults [smtDepth + 1][32]byte
+	defaults[0] = smtLeafHash(0x00)
+	for i := 0; i < smtDepth; i++ {
+		defaults[i+1] = smtNodeHash(defaults[i], defaults[i])
+	}
+	return defaults
+}
+
+func idxLSB(idx [32]byte) byte {
+	return idx[31] & 0x01
+}
+
+func flipLSB(idx *[32]byte) {
+	idx[31] ^= 0x01
+}
+
+func shiftRight1(idx *[32]byte) {
+	var carry byte
+	for i := 0; i < len(idx); i++ {
+		b := idx[i]
+		idx[i] = (b >> 1) | (carry << 7)
+		carry = b & 0x01
+	}
+}

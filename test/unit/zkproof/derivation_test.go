@@ -1,0 +1,150 @@
+package zkproof_test
+
+import (
+	"testing"
+
+	"umpc/internal/core/crypto/classical"
+	"umpc/internal/identity/pseudonym"
+	"umpc/internal/identity/zkproof"
+)
+
+// TestGenerateDerivProof tests π_deriv proof generation
+func TestGenerateDerivProof(t *testing.T) {
+	// Generate a secret key
+	secretKeyScalar, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("Failed to generate secret key: %v", err)
+	}
+
+	var secretKey [32]byte
+	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	copy(secretKey[:], secretKeyBytes[:])
+
+	sessionID := []byte("test_session_123")
+
+	// Derive pseudonym
+	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+
+	// Use the G1 point directly from derivation data
+	pidG1 := derivData.Pseudonym
+	if pidG1 == nil {
+		t.Fatal("Derivation data missing pseudonym G1 point")
+	}
+
+	// Generate derivation proof
+	proof, err := zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to generate derivation proof: %v", err)
+	}
+
+	if proof == nil {
+		t.Fatal("Proof is nil")
+	}
+
+	if proof.Commitment1 == nil {
+		t.Error("Proof missing Commitment1")
+	}
+
+	if proof.Response1 == nil {
+		t.Error("Proof missing Response1")
+	}
+}
+
+// TestVerifyDerivProof tests π_deriv proof verification
+func TestVerifyDerivProof(t *testing.T) {
+	// Generate a secret key
+	secretKeyScalar, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("Failed to generate secret key: %v", err)
+	}
+
+	var secretKey [32]byte
+	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	copy(secretKey[:], secretKeyBytes[:])
+
+	sessionID := []byte("test_session_123")
+
+	// Derive pseudonym
+	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+
+	// Use the G1 point directly from derivation data
+	pidG1 := derivData.Pseudonym
+	if pidG1 == nil {
+		t.Fatal("Derivation data missing pseudonym G1 point")
+	}
+
+	// Generate derivation proof
+	proof, err := zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to generate derivation proof: %v", err)
+	}
+
+	// Verify proof
+	valid, err := zkproof.VerifyDerivProof(proof, pidG1, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to verify derivation proof: %v", err)
+	}
+
+	if !valid {
+		t.Error("Valid derivation proof failed verification")
+	}
+}
+
+// TestDerivProofSoundness tests that invalid proofs are rejected
+func TestDerivProofSoundness(t *testing.T) {
+	// Generate a secret key
+	secretKeyScalar, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("Failed to generate secret key: %v", err)
+	}
+
+	var secretKey [32]byte
+	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	copy(secretKey[:], secretKeyBytes[:])
+
+	sessionID := []byte("test_session_123")
+
+	// Derive pseudonym
+	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+
+	// Use the G1 point directly from derivation data
+	pidG1 := derivData.Pseudonym
+	if pidG1 == nil {
+		t.Fatal("Derivation data missing pseudonym G1 point")
+	}
+
+	// Generate valid proof
+	proof, err := zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to generate derivation proof: %v", err)
+	}
+
+	// Tamper with proof (modify response)
+	tamperedResponse := &classical.Scalar{}
+	tamperedResponse.SetBytes([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})
+	tamperedProof := &zkproof.Proof{
+		Commitment1: proof.Commitment1,
+		Response1:   tamperedResponse,
+	}
+
+	// Verify tampered proof should fail
+	valid, err := zkproof.VerifyDerivProof(tamperedProof, pidG1, sessionID)
+	if err != nil {
+		// Error is acceptable
+		return
+	}
+
+	if valid {
+		t.Error("Tampered proof was incorrectly accepted")
+	}
+}
+
