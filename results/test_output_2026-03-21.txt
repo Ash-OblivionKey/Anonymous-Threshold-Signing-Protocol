@@ -1,0 +1,23 @@
+?   	umpc/cmd/coordinator	[no test files]
+?   	umpc/cmd/issuer	[no test files]
+?   	umpc/cmd/participant	[no test files]
+?   	umpc/internal/core/crypto/classical	[no test files]
+?   	umpc/internal/core/crypto/common	[no test files]
+?   	umpc/internal/identity/credential	[no test files]
+?   	umpc/internal/identity/pseudonym	[no test files]
+?   	umpc/internal/identity/zkproof	[no test files]
+?   	umpc/internal/protocol	[no test files]
+?   	umpc/internal/protocol/coordinator	[no test files]
+?   	umpc/internal/protocol/messages	[no test files]
+?   	umpc/internal/protocol/mpc	[no test files]
+?   	umpc/internal/protocol/participant	[no test files]
+ok  	umpc/internal/protocol/transport	1.031s
+?   	umpc/scripts/generate-pseudonym-vectors	[no test files]
+ok  	umpc/test/benchmark	0.809s
+ok  	umpc/test/integration	249.834s
+ok  	umpc/test/unit	2.231s
+ok  	umpc/test/unit/credential	0.756s
+ok  	umpc/test/unit/crypto	0.631s
+ok  	umpc/test/unit/mpc	0.707s
+ok  	umpc/test/unit/pseudonym	0.527s
+ok  	umpc/test/unit/zkproof	0.708s

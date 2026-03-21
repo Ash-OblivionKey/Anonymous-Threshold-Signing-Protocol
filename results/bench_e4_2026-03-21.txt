@@ -1,0 +1,46 @@
+goos: windows
+goarch: amd64
+pkg: umpc/test/benchmark
+cpu: AMD Ryzen 5 4600H with Radeon Graphics         
+BenchmarkMessageSizes/Classical_Credential-12         	1000000000	         0.2846 ns/op	3049816.36 MB/s	       868.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Credential-12         	1000000000	         0.2915 ns/op	2977744.45 MB/s	       868.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Credential-12         	1000000000	         0.3031 ns/op	2863621.35 MB/s	       868.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Credential-12         	1000000000	         0.2930 ns/op	2961972.10 MB/s	       868.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Credential-12         	1000000000	         0.2805 ns/op	3094540.35 MB/s	       868.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Signature_Only-12     	1000000000	         0.6062 ns/op	158368.07 MB/s	        96.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Signature_Only-12     	1000000000	         0.5907 ns/op	162505.34 MB/s	        96.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Signature_Only-12     	1000000000	         0.8127 ns/op	118127.11 MB/s	        96.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Signature_Only-12     	1000000000	         0.7700 ns/op	124678.60 MB/s	        96.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Signature_Only-12     	1000000000	         0.7861 ns/op	122128.91 MB/s	        96.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Pseudonym-12          	1000000000	         0.4009 ns/op	119733.53 MB/s	        48.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Pseudonym-12          	1000000000	         0.4093 ns/op	117259.21 MB/s	        48.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Pseudonym-12          	1000000000	         0.3817 ns/op	125747.67 MB/s	        48.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Pseudonym-12          	1000000000	         0.4035 ns/op	118946.73 MB/s	        48.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_Pseudonym-12          	1000000000	         0.4056 ns/op	118351.74 MB/s	        48.00 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Cred-12       	1000000000	         0.4019 ns/op	3080244.86 MB/s	      1238 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Cred-12       	1000000000	         0.4069 ns/op	3042773.83 MB/s	      1238 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Cred-12       	1000000000	         0.3901 ns/op	3173436.24 MB/s	      1238 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Cred-12       	1000000000	         0.3911 ns/op	3165767.57 MB/s	      1238 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Cred-12       	1000000000	         0.3923 ns/op	3156029.72 MB/s	      1238 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Deriv-12      	1000000000	         0.3782 ns/op	816984.61 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Deriv-12      	1000000000	         0.4048 ns/op	763338.79 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Deriv-12      	1000000000	         0.4071 ns/op	759011.05 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Deriv-12      	1000000000	         0.3848 ns/op	803004.54 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Deriv-12      	1000000000	         0.3945 ns/op	783336.28 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Unique-12     	1000000000	         0.4176 ns/op	740027.77 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Unique-12     	1000000000	         0.4120 ns/op	749986.71 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Unique-12     	1000000000	         0.4040 ns/op	764800.18 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Unique-12     	1000000000	         0.4134 ns/op	747407.84 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Unique-12     	1000000000	         0.3983 ns/op	775884.80 MB/s	       309.0 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Total-12      	1000000000	         0.4011 ns/op	4741606.15 MB/s	      1902 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Total-12      	1000000000	         0.3865 ns/op	4921610.03 MB/s	      1902 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Total-12      	1000000000	         0.3916 ns/op	4857288.42 MB/s	      1902 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Total-12      	1000000000	         0.4002 ns/op	4752345.81 MB/s	      1902 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_ZKProof_Total-12      	1000000000	         0.3846 ns/op	4945309.09 MB/s	      1902 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_PseudonymSubmission-12         	1000000000	         0.4425 ns/op	6407056.21 MB/s	      2835 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_PseudonymSubmission-12         	1000000000	         0.4125 ns/op	6872583.99 MB/s	      2835 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_PseudonymSubmission-12         	1000000000	         0.3967 ns/op	7147175.34 MB/s	      2835 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_PseudonymSubmission-12         	1000000000	         0.3939 ns/op	7197263.67 MB/s	      2835 bytes/op	       0 B/op	       0 allocs/op
+BenchmarkMessageSizes/Classical_PseudonymSubmission-12         	1000000000	         0.4179 ns/op	6784276.75 MB/s	      2835 bytes/op	       0 B/op	       0 allocs/op
+PASS
+ok  	umpc/test/benchmark	19.769s

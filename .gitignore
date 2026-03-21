@@ -1,0 +1,74 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+dist/
+
+# Test binaries
+*.test
+*.out
+integration.test.exe
+
+# Build artifacts
+*.o
+*.a
+*.lib
+
+# Go workspace file
+go.work
+
+# IDE / local AI
+.vscode/
+.idea/
+.claude/
+
+# Local crypto material (never commit — regenerate per docs)
+/issuer_pk.json
+/credential.json
+build/devtls/*.pem
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Development
+dev/
+*.log
+*.tmp
+
+# External dependencies (should be built, not committed)
+liboqs/
+liboqs-*/
+
+# Results and data (generated)
+benchmark_results/
+results/*
+!results/.gitkeep
+!results/*.txt
+data/
+*.csv
+*.json
+!go.sum
+!go.mod
+
+# Test data (generated)
+test_data/*.json
+test_data/*_keys
+test_data/*_keys.json
+
+# Coverage
+*.coverprofile
+coverage.html
+coverage.out
+
+# Temporary files
+*.bak
+*.orig
+*.rej
