@@ -9,11 +9,10 @@ import (
 
 	"github.com/cloudflare/circl/ecc/bls12381"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/mpc"
-	"umpc/internal/protocol/transport"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/protocol/messages"
+	"tsig/internal/protocol/transport"
 )
 
 // ============================================================================
@@ -61,11 +60,41 @@ type Session struct {
 	// RevocationList holds revoked credential tags (optional, empty means no revocations)
 	RevocationList *credential.RevocationList
 
-	// LastResult stores the last computed MPC result (if any)
+	// LastResult stores the last signing result (if any)
 	LastResult *messages.ResultDistribution
 
 	// ResultMutex protects LastResult
 	ResultMutex sync.RWMutex
+
+	// --- FROST distributed signing state ---
+
+	// FROSTGroupPK is the group public key from TrustedDealerKeyGen (public).
+	FROSTGroupPK []byte
+
+	// FROSTKeyShares maps pseudonym key → serialized key share for that signer.
+	// Set after TrustedDealerKeyGen; cleared as shares are handed out.
+	FROSTKeyShares map[string][]byte
+
+	// FROSTMessageToSign is the message being signed this round (= SessionID unless overridden).
+	FROSTMessageToSign []byte
+
+	// FROSTCommitments maps signer index → received Round 1 commitment.
+	FROSTCommitments map[uint16]*messages.FROSTCommitment
+
+	// FROSTCommitmentListReady is the sorted full commitment list once Round 1 completes (for GET /frost/commitment-list).
+	FROSTCommitmentListReady *messages.FROSTCommitmentList
+
+	// FROSTPartialSigs maps signer index → received Round 2 partial signature.
+	FROSTPartialSigs map[uint16]*messages.FROSTPartialSig
+
+	// FROSTSigningGroupID is the SigningGroupID agreed by all t admitted signers at keygen.
+	// Set by PrepareFROSTKeys from participant credentials; included in KeyShareResponse
+	// so each signer can verify their credential's SigningGroupID matches the group.
+	// Zero value means no policy prefix was present (legacy credentials).
+	FROSTSigningGroupID [32]byte
+
+	// FROSTMu protects all FROST round state above.
+	FROSTMu sync.Mutex
 }
 
 // SessionStatus represents the state of a session
@@ -75,7 +104,10 @@ const (
 	SessionStatusOpen      SessionStatus = iota // Accepting participants
 	SessionStatusReady                          // Ready to start (min participants reached)
 	SessionStatusRunning                        // MPC computation in progress
-	SessionStatusCompleted                      // MPC computation completed
+	SessionStatusFROSTKeyDist                   // distributing FROST key shares to signers
+	SessionStatusFROSTRound1                    // collecting Round 1 commitments
+	SessionStatusFROSTRound2                    // collecting Round 2 partial signatures
+	SessionStatusCompleted                      // signing finished (aggregate done or legacy complete)
 	SessionStatusCancelled                      // Session cancelled
 )
 
@@ -95,6 +127,11 @@ type Participant struct {
 
 	// Verified indicates whether the ZK proof was verified
 	Verified bool
+
+	// SigningGroupID is extracted from the credential's policy prefix at admission time.
+	// Used by PrepareFROSTKeys to verify all t signers belong to the same signing group.
+	// Zero value means the credential carried no policy prefix (legacy credential).
+	SigningGroupID [32]byte
 
 	// CallbackURL is an optional URL where results should be sent (for push-based delivery)
 	// If empty, participant must poll for results
@@ -143,36 +180,15 @@ type AdmissionResponse struct {
 // PROTOCOL FLOW TYPES
 // ============================================================================
 
-// ProtocolFlow represents the end-to-end protocol flow
+// ProtocolFlow represents the end-to-end protocol flow (admission + future FROST signing).
 type ProtocolFlow struct {
-	// Coordinator state
 	Coordinator *Session
-
-	// MPC engine (can be nil if not initialized)
-	MPCEngine mpc.MPCEngine
 
 	// Issuer key pair (for ZK proof verification; only public keys needed on coordinator)
 	IssuerKeyPair *classical.PSKeyPair
 
-	// Cryptographic mode for this flow
-	CryptographicMode messages.CryptographicMode
-
 	// Revocation list used for admission checks (optional)
 	RevocationList *credential.RevocationList
-
-	// ExecutionMutex prevents concurrent automatic MPC executions
-	ExecutionMutex sync.Mutex
-	// ExecutingMPC tracks if MPC is currently being executed (prevents duplicate executions)
-	ExecutingMPC bool
-
-	// ExecutionError stores the last error from automatic MPC execution (if any)
-	// Protected by ExecutionMutex
-	ExecutionError error
-	// ExecutionErrorTime records when the execution error occurred
-	ExecutionErrorTime time.Time
-
-	// MACKey is the per-session MAC key used for authenticated shares (optional).
-	MACKey []byte
 }
 
 // ============================================================================
@@ -181,14 +197,8 @@ type ProtocolFlow struct {
 
 // MessageHandlers contains all message handlers for the protocol
 type MessageHandlers struct {
-	// Protocol flow instance
-	Flow *ProtocolFlow
-
-	// Issuer (for credential requests)
+	Flow   *ProtocolFlow
 	Issuer *IssuerService
-
-	// RelayRouter handles Phase 2+ relay message routing between participants.
-	RelayRouter *RelayRouter
 }
 
 // IssuerService represents the credential issuer service
@@ -201,8 +211,6 @@ type IssuerService struct {
 }
 
 // NewIssuerService creates a new issuer service instance with an empty revocation list.
-// The issuer service can be configured with classical and/or post-quantum key pairs
-// for credential issuance.
 func NewIssuerService() *IssuerService {
 	return &IssuerService{
 		RevocationList: credential.NewRevocationList(),
@@ -236,8 +244,7 @@ const (
 
 // DistributionRecord tracks result distribution to a single participant
 type DistributionRecord struct {
-	PseudonymBytes    [48]byte
-	CryptographicMode messages.CryptographicMode
+	PseudonymBytes [48]byte
 	// CallbackURL is the participant's push-delivery endpoint (may be empty).
 	// When empty, the result is available via polling (HandleResultQuery).
 	CallbackURL string
@@ -285,15 +292,14 @@ type Message struct {
 
 // InputSubmission represents an input submission (from messages package)
 type InputSubmission struct {
-	SessionID         []byte
-	ShareIndex        int
-	ShareValue        []byte
-	PseudonymBytes    [48]byte
-	TotalShares       int
-	CryptographicMode interface{} // messages.CryptographicMode
+	SessionID      []byte
+	ShareIndex     int
+	ShareValue     []byte
+	PseudonymBytes [48]byte
+	TotalShares    int
 }
 
-// ResultDistribution represents MPC result distribution (from messages package)
+// ResultDistribution represents signing result distribution (from messages package)
 type ResultDistribution struct {
 	SessionID        []byte
 	Result           []byte
@@ -306,13 +312,12 @@ type ResultDistribution struct {
 
 // PseudonymSubmission represents a pseudonym submission (from messages package)
 type PseudonymSubmission struct {
-	Pseudonym         interface{} // *classical.G1
-	PseudonymBytes    [48]byte
-	SessionID         []byte
-	Attributes        []byte
-	ExpiryTime        int64
-	ZKProof           []byte
-	CryptographicMode interface{} // messages.CryptographicMode
+	Pseudonym      interface{} // *classical.G1
+	PseudonymBytes [48]byte
+	SessionID      []byte
+	Attributes     []byte
+	ExpiryTime     int64
+	ZKProof        []byte
 }
 
 // SessionAnnouncement represents a session announcement (from messages package)

@@ -5,21 +5,22 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 )
 
 // Environment variables for TLS (participant ↔ coordinator):
 //
-//	UMPC_TLS_CERT_FILE — PEM certificate file for the coordinator HTTP server (required with key for TLS listen)
-//	UMPC_TLS_KEY_FILE  — PEM private key for the coordinator server
-//	UMPC_TLS_CA_FILE   — PEM CA bundle to verify the coordinator when connecting as client (e.g. self-signed CA)
-//	UMPC_TLS_INSECURE_SKIP_VERIFY — set to "1" to skip TLS certificate verification (development ONLY)
+//	TSIG_TLS_CERT_FILE — PEM certificate file for the coordinator HTTP server (required with key for TLS listen)
+//	TSIG_TLS_KEY_FILE  — PEM private key for the coordinator server
+//	TSIG_TLS_CA_FILE   — PEM CA bundle to verify the coordinator when connecting as client (e.g. self-signed CA)
+//	TSIG_TLS_INSECURE_SKIP_VERIFY — set to "1" to skip TLS certificate verification (development ONLY)
 
 const (
-	EnvTLSCertFile             = "UMPC_TLS_CERT_FILE"
-	EnvTLSKeyFile              = "UMPC_TLS_KEY_FILE"
-	EnvTLSCAFile               = "UMPC_TLS_CA_FILE"
-	EnvTLSInsecureSkipVerify   = "UMPC_TLS_INSECURE_SKIP_VERIFY"
+	EnvTLSCertFile           = "TSIG_TLS_CERT_FILE"
+	EnvTLSKeyFile            = "TSIG_TLS_KEY_FILE"
+	EnvTLSCAFile             = "TSIG_TLS_CA_FILE"
+	EnvTLSInsecureSkipVerify = "TSIG_TLS_INSECURE_SKIP_VERIFY"
 )
 
 // ValidateServerTLSFiles checks that PEM cert and key paths exist and are non-empty.
@@ -42,6 +43,7 @@ func LoadClientTLSConfig(caFile string, insecureSkipVerify bool) (*tls.Config, e
 		MinVersion: tls.VersionTLS12,
 	}
 	if insecureSkipVerify {
+		log.Printf("transport: WARNING: TLS certificate verification disabled (TSIG_TLS_INSECURE_SKIP_VERIFY or -tls-insecure) — use only in development")
 		cfg.InsecureSkipVerify = true
 		return cfg, nil
 	}

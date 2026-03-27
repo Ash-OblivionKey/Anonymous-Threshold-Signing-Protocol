@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/crypto/pbkdf2"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
 // ============================================================================
@@ -35,13 +35,23 @@ const (
 // ============================================================================
 
 // IssueCredential issues an anonymous credential to a user.
-// Input: issuer key pair, optional user identity (unused), attributes, expiry.
-// Output: credential cred_i = (k_i, attr_i, sigma_i, pp)
+// Input: issuer key pair, optional user identity (unused), attributes, expiry,
+// and policy fields (keyShareIndex, signingGroupID) that bind the holder to a
+// specific FROST signing group and share index.
+//
+// Policy fields are encoded as a 36-byte prefix in the stored Attributes blob
+// (see EncodePolicyAttrs) and are included in the PS-signed message m so that
+// the issuer's signature commits to group membership.
+//
+// Pass keyShareIndex=0 and signingGroupID=[32]byte{} for credentials that do
+// not carry explicit policy binding (e.g. tests and dev tooling).
 func IssueCredential(
 	issuerKeyPair *classical.PSKeyPair,
 	_ []byte,
 	attributes []byte,
 	expiryTime int64,
+	keyShareIndex uint32,
+	signingGroupID [32]byte,
 ) (*Credential, error) {
 	if issuerKeyPair == nil {
 		return nil, errors.New("issuer key pair cannot be nil")
@@ -52,7 +62,10 @@ func IssueCredential(
 	if err != nil {
 		return nil, err
 	}
-	secretKeyBytesArray := classical.ScalarToBytes(secretKey)
+	secretKeyBytesArray, err := classical.ScalarToBytes(secretKey)
+	if err != nil {
+		return nil, fmt.Errorf("secret key scalar serialization: %w", err)
+	}
 	var secretKeyBytes [32]byte
 	copy(secretKeyBytes[:], secretKeyBytesArray[:])
 
@@ -67,12 +80,16 @@ func IssueCredential(
 		return nil, errors.New("key commitment serialization failed")
 	}
 
-	// Step 3: Compute message m_i = HashToScalar(K || expiry || attrs, DST_UMPC_CRED)
-	messageInput, err := BuildCredentialMessageInput(keyCommitmentBytes[:48], attributes, expiryTime)
+	// Step 3: Encode policy fields into the attrs blob and compute
+	// m_i = HashToScalar(K || expiry || encodedAttrs, DST_TSIG_CRED).
+	// The 36-byte policy prefix (KeyShareIndex || SigningGroupID) is prepended to
+	// application attributes so the issuer's signature binds group membership.
+	encodedAttrs := EncodePolicyAttrs(keyShareIndex, signingGroupID, attributes)
+	messageInput, err := BuildCredentialMessageInput(keyCommitmentBytes[:48], encodedAttrs, expiryTime)
 	if err != nil {
 		return nil, err
 	}
-	message, err := classical.HashToScalar(messageInput, []byte(common.DST_UMPC_CRED))
+	message, err := classical.HashToScalar(messageInput, []byte(common.DST_TSIG_CRED))
 	if err != nil {
 		return nil, err
 	}
@@ -102,17 +119,22 @@ func IssueCredential(
 	}
 
 	// Step 8: Create credential
-	messageBytes := classical.ScalarToBytes(message)
+	messageBytes, err := classical.ScalarToBytes(message)
+	if err != nil {
+		return nil, fmt.Errorf("message scalar serialization: %w", err)
+	}
 	cred := &Credential{
-		SecretKey:     secretKeyBytes,
-		KeyCommitment: keyCommitment,
-		Attributes:    attributes,
-		MessageHash:   messageBytes,
-		Signature:     PSSignature{Sigma1: psSig.Sigma1, Sigma2: psSig.Sigma2},
-		PublicParams:  publicParams,
-		IssuerID:      issuerID,
-		ExpiryTime:    expiryTime,
-		CredentialID:  credID,
+		SecretKey:      secretKeyBytes,
+		KeyCommitment:  keyCommitment,
+		Attributes:     encodedAttrs,
+		KeyShareIndex:  keyShareIndex,
+		SigningGroupID: signingGroupID,
+		MessageHash:    messageBytes,
+		Signature:      PSSignature{Sigma1: psSig.Sigma1, Sigma2: psSig.Sigma2},
+		PublicParams:   publicParams,
+		IssuerID:       issuerID,
+		ExpiryTime:     expiryTime,
+		CredentialID:   credID,
 	}
 
 	return cred, nil
@@ -128,13 +150,16 @@ func VerifyCredential(cred *Credential, _ []byte) (bool, error) {
 		return false, errors.New("credential has expired")
 	}
 
-	// Always derive K = k·G from SecretKey so JSON/file load cannot leave a stale curve point.
+	// Derive K = k·G locally — do NOT write back to cred so that VerifyCredential
+	// has no observable side effects on the caller's struct.
+	// JSON/file-loaded credentials may carry a stale or nil KeyCommitment; we
+	// recompute it here without touching the original.
 	secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
 	if err != nil {
 		return false, errors.New("credential missing valid secret key")
 	}
-	cred.KeyCommitment = classical.ScalarMult(secretScalar, classical.G1Generator())
-	keyCommitmentBytes, err := classical.G1ToBytes(cred.KeyCommitment)
+	keyCommitment := classical.ScalarMult(secretScalar, classical.G1Generator())
+	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
 	if err != nil {
 		return false, err
 	}
@@ -145,18 +170,29 @@ func VerifyCredential(cred *Credential, _ []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	message, err := classical.HashToScalar(messageInput, []byte(common.DST_UMPC_CRED))
+	message, err := classical.HashToScalar(messageInput, []byte(common.DST_TSIG_CRED))
 	if err != nil {
 		return false, err
 	}
 
-	messageBytes := classical.ScalarToBytes(message)
+	messageBytes, err := classical.ScalarToBytes(message)
+	if err != nil {
+		return false, fmt.Errorf("message scalar serialization: %w", err)
+	}
 	if cred.MessageHash != [32]byte{} {
 		if cred.MessageHash != messageBytes {
 			return false, errors.New("credential message hash mismatch (attributes/expiry differ from issuance)")
 		}
-	} else {
-		cred.MessageHash = messageBytes
+	}
+
+	// Verify that the struct's policy fields are consistent with the encoded attrs blob.
+	if idx, gid, _, ok := DecodePolicyAttrs(cred.Attributes); ok {
+		if idx != cred.KeyShareIndex {
+			return false, errors.New("credential KeyShareIndex inconsistent with encoded attributes")
+		}
+		if gid != cred.SigningGroupID {
+			return false, errors.New("credential SigningGroupID inconsistent with encoded attributes")
+		}
 	}
 
 	psSig := &classical.PSSignature{
@@ -231,13 +267,27 @@ func EncryptCredential(cred *Credential, masterPassword []byte) (*EncryptedCrede
 	// Encrypt secret key
 	encryptedSecretKey := aesGCM.Seal(nil, nonce, cred.SecretKey[:], nil)
 
-	// Create encrypted credential
+	// Create encrypted credential.
+	//
+	// DESIGN NOTE: Only the secret key (k_i) is encrypted with AES-256-GCM.
+	// Attributes, the PS signature, and the issuer public key are stored in
+	// plaintext because:
+	//   - They must be presented to the verifier anyway (they appear in the
+	//     Fiat–Shamir challenge bound to the credential).
+	//   - Encrypting them would require the holder to decrypt before every proof,
+	//     adding latency without a meaningful privacy gain.
+	//
+	// If attributes contain sensitive PII and the storage medium is untrusted,
+	// callers should encrypt the EncryptedCredential struct as a whole (e.g.
+	// with envelope encryption) before persisting it.
 	encCred := &EncryptedCredential{
 		EncryptedSecretKey: encryptedSecretKey,
 		Nonce:              nonce,
 		Salt:               salt,
 		KeyCommitment:      cred.KeyCommitment,
-		Attributes:         cred.Attributes, // Can be encrypted too if needed
+		Attributes:         cred.Attributes,
+		KeyShareIndex:      cred.KeyShareIndex,
+		SigningGroupID:     cred.SigningGroupID,
 		MessageHash:        cred.MessageHash,
 		Signature:          cred.Signature,
 		PublicParams:       cred.PublicParams,
@@ -289,15 +339,17 @@ func DecryptCredential(encCred *EncryptedCredential, masterPassword []byte) (*Cr
 
 	// Reconstruct credential
 	cred := &Credential{
-		SecretKey:     secretKey,
-		KeyCommitment: encCred.KeyCommitment,
-		Attributes:    encCred.Attributes,
-		MessageHash:   encCred.MessageHash,
-		Signature:     encCred.Signature,
-		PublicParams:  encCred.PublicParams,
-		IssuerID:      encCred.IssuerID,
-		ExpiryTime:    encCred.ExpiryTime,
-		CredentialID:  encCred.CredentialID,
+		SecretKey:      secretKey,
+		KeyCommitment:  encCred.KeyCommitment,
+		Attributes:     encCred.Attributes,
+		KeyShareIndex:  encCred.KeyShareIndex,
+		SigningGroupID: encCred.SigningGroupID,
+		MessageHash:    encCred.MessageHash,
+		Signature:      encCred.Signature,
+		PublicParams:   encCred.PublicParams,
+		IssuerID:       encCred.IssuerID,
+		ExpiryTime:     encCred.ExpiryTime,
+		CredentialID:   encCred.CredentialID,
 	}
 
 	return cred, nil
@@ -346,7 +398,7 @@ func computeRevocationTagSHA256(keyCommitment []byte, salt [32]byte) [32]byte {
 	h := sha256.New()
 	h.Write(keyCommitment)
 	h.Write(salt[:])
-	h.Write([]byte(common.DST_UMPC_REVOKE))
+	h.Write([]byte(common.DST_TSIG_REVOKE))
 	sum := h.Sum(nil)
 	var out [32]byte
 	copy(out[:], sum[:32])

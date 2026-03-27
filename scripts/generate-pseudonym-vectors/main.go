@@ -1,14 +1,14 @@
 // Run: go run ./scripts/generate-pseudonym-vectors
-// Prints reference hex for H_sid = HashToG1(sid, DST_UMPC_PSEUDONYM), K = k*G1, pid = k*H_sid
-// for fixed sid and k (deterministic, for docs/test-vectors.md).
+// Prints reference hex for H_sid = HashToG1(sid, DST_TSIG_PSEUDONYM), K = k*G1, pid = k*H_sid (DST strings are legacy names; wire-compatible with tests).
+// for fixed sid and k (deterministic reference for tests).
 package main
 
 import (
 	"encoding/hex"
 	"fmt"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
 func main() {
@@ -23,8 +23,8 @@ func main() {
 		panic(err)
 	}
 
-	sid := []byte("UMPC_REF_VECTOR_SESSION_v1")
-	hSid, err := classical.HashToG1(sid, []byte(common.DST_UMPC_PSEUDONYM))
+	sid := []byte("TSIG_REF_VECTOR_SESSION_v1")
+	hSid, err := classical.HashToG1(sid, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
 		panic(err)
 	}
@@ -32,15 +32,24 @@ func main() {
 	kG1 := classical.ScalarMult(k, g1)
 	pid := classical.ScalarMult(k, hSid)
 
-	hSidBytes, _ := classical.G1ToBytes(hSid)
-	kBytesOut, _ := classical.G1ToBytes(kG1)
-	pidBytes, _ := classical.G1ToBytes(pid)
+	hSidBytes, err := classical.G1ToBytes(hSid)
+	if err != nil {
+		panic(err)
+	}
+	kBytesOut, err := classical.G1ToBytes(kG1)
+	if err != nil {
+		panic(err)
+	}
+	pidBytes, err := classical.G1ToBytes(pid)
+	if err != nil {
+		panic(err)
+	}
 
 	fmt.Println("# Reference vectors (BLS12-381 G1 compressed, 48 bytes each)")
 	fmt.Println("# k (32-byte scalar, hex):")
 	fmt.Println(kHex)
 	fmt.Println("# sid (ASCII):", string(sid))
-	fmt.Println("# H_sid = HashToG1(sid, DST_UMPC_PSEUDONYM):")
+	fmt.Println("# H_sid = HashToG1(sid, DST_TSIG_PSEUDONYM):")
 	fmt.Println(hex.EncodeToString(hSidBytes))
 	fmt.Println("# K = k * G1:")
 	fmt.Println(hex.EncodeToString(kBytesOut))

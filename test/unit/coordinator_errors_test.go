@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"umpc/internal/protocol/coordinator"
+	"tsig/internal/protocol/coordinator"
 )
 
 // TestErrorFunctions tests all error constructor functions

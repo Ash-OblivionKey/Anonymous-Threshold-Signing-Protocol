@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/protocol/coordinator"
+	"tsig/internal/protocol/coordinator"
 )
 
 // TestDuplicateDetection tests duplicate pseudonym detection in sessions

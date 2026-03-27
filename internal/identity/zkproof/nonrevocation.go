@@ -4,25 +4,30 @@ import (
 	"errors"
 	"fmt"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
 )
 
 // GenerateNonRevProof generates a non-revocation proof for a classical credential.
+//
+// Returns (nil, nil) when revocationList is nil or empty — this is not an error.
+// An empty revocation list means no credential has been revoked; the verifier
+// (VerifyZKProof) skips the non-revocation check when NonRevProof is nil.
+// Callers that require an explicit proof even for empty lists must populate
+// the revocation list with at least one entry before calling this function.
 func GenerateNonRevProof(cred *credential.Credential, revocationList *credential.RevocationList) (*NonRevProof, error) {
 	if cred == nil {
 		return nil, errors.New("credential cannot be nil")
 	}
 
-	if cred.KeyCommitment == nil {
-		secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
-		if err != nil {
-			return nil, fmt.Errorf("invalid credential secret key: %w", err)
-		}
-		cred.KeyCommitment = classical.ScalarMult(secretScalar, classical.G1Generator())
+	// Derive K = k·G locally — do NOT write back to cred (no side effects).
+	secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
+	if err != nil {
+		return nil, fmt.Errorf("invalid credential secret key: %w", err)
 	}
+	keyCommitment := classical.ScalarMult(secretScalar, classical.G1Generator())
 
-	baseRevocationID, err := credential.ComputeRevocationIDFromKeyCommitment(cred.KeyCommitment)
+	baseRevocationID, err := credential.ComputeRevocationIDFromKeyCommitment(keyCommitment)
 	if err != nil {
 		return nil, err
 	}
@@ -31,11 +36,13 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 	}
 
 	if revocationList == nil || revocationList.Size() == 0 {
+		// Empty list: non-revocation is trivially true; no proof payload needed.
+		// VerifyZKProof checks bundle.NonRevProof != nil before calling VerifyNonRevProof.
 		return nil, nil
 	}
 
 	salt := revocationList.EpochSalt()
-	revocationID, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(cred.KeyCommitment, salt)
+	revocationID, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(keyCommitment, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +52,7 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 	}
 	root := revocationList.SparseMerkleRoot()
 
-	keyCommitmentBytes, err := classical.G1ToBytes(cred.KeyCommitment)
+	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
 	if err != nil {
 		return nil, err
 	}

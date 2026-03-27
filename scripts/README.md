@@ -1,27 +1,31 @@
 # Scripts
 
-## Used by `Makefile`
+Build-tagged `main` packages used by **`Makefile`** targets. They stay out of `go test ./...` unless you pass the matching `-tags` flag.
 
-These are **build-tagged** so they do not conflict with each other (`go test ./...` is clean). The Makefile runs each tool as a **package path** (directory with `main.go`):
+## Makefile targets
 
-| Build tag | Directory | Purpose |
-|-----------|-----------|---------|
-| `check_prereqs` | [`check-prereqs/`](./check-prereqs/) | `make check` — Go version, env checks |
-| `run_tests` | [`run-tests/`](./run-tests/) | `make test` — unit + integration tests, JSON under `results/` (default **no** `go test` time limit: `-timeout 0`; optional 2nd arg e.g. `120s` to cap) |
-| `run_benchmarks` | [`run-benchmarks/`](./run-benchmarks/) | `make benchmark` — `go test -bench`, saves raw output |
-| `generate_results` | [`generate-results/`](./generate-results/) | `make results` — benchmark output → CSV in `results/` |
+| Target | Build tag | Directory | What it does |
+|--------|-----------|-----------|----------------|
+| `make check` | `check_prereqs` | [`check-prereqs/`](./check-prereqs/) | Go version, modules, test layout; **prints only** (no `results/` output) |
+| `make test` | `run_tests` | [`run-tests/`](./run-tests/) | Full unit + integration suite. Defaults to **`go test -p 1`**; set **`TSIG_GO_TEST_P`** to raise parallelism. Optional timeout: `go run -tags run_tests ./scripts/run-tests 120s`. |
+| `make test-full` | — | — | Alias for **`make test`**. |
+| `make benchmark` | `run_benchmarks` | [`run-benchmarks/`](./run-benchmarks/) | `go test -bench` over `test/benchmark`; raw output for `make results` |
+| `make results` | `generate_results` | [`generate-results/`](./generate-results/) | Parses latest raw benchmark output → CSVs under `results/` |
+| `make publication-capture` | `capture_publication_run` | [`capture-publication-run/`](./capture-publication-run/) | Runs a fixed checklist (admission, benches, integration smoke); logs + `publication_matrix.csv` under `results/<timestamp>/` |
 
-Example (same as Makefile): `go run -tags run_tests ./scripts/run-tests results/tests`
+Examples:
 
-**Publication-style evaluation** (tests/benches to cite in a paper) is documented in **`docs/publication-evaluation-plan.md`**; you do not have to run the full `make all` pipeline.
+```text
+go run -tags run_tests ./scripts/run-tests
+go run -tags run_tests ./scripts/run-tests 120s
+```
 
-## Standalone tools (subdirectories)
+## Standalone tools
 
 | Directory | Purpose |
 |-----------|---------|
-| [`generate-pseudonym-vectors/`](./generate-pseudonym-vectors/) | Regenerates reference hex for `docs/test-vectors.md` — `go run ./scripts/generate-pseudonym-vectors` |
+| [`generate-pseudonym-vectors/`](./generate-pseudonym-vectors/) | Prints reference hex for pseudonym derivation tests (`go run ./scripts/generate-pseudonym-vectors`) |
 
-## Removed (were optional / redundant)
+## Design notes
 
-- **`proof_size_check/`** — ad-hoc ZK bundle size printer; not part of CI or docs.
-- **`gen_dev_tls/`** — dev TLS cert helper; use **OpenSSL** (see `docs/phases-0-and-1.md` §1.3) or your own PKI for HTTPS.
+- **TSIG scope**: tests cover **identity / admission / coordinator plumbing**. Integration categories in `run-tests` are **Distribution**, **Handlers**, and **Revocation** only.

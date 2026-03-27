@@ -1,277 +1,380 @@
 //go:build run_tests
 // +build run_tests
 
-// Test runner for `make test`.
-// Usage: go run -tags run_tests ./scripts/run-tests [outputDir [timeout]]
-// Default timeout is 0 (no limit). Pass e.g. 120s as second arg to cap long runs.
+// TSIG test runner for `make test`.
+// Streams go test output to stdout/stderr live (does not buffer until the end).
+//
+// Usage: go run -tags run_tests ./scripts/run-tests [timeout]
+// All cryptographic tests run (including Groth16 π_nonrev); nothing is skipped via env.
+// Uses -count=1 so Go does not cache successful package results — otherwise a cached
+// tsig/test/unit/zkproof run can skip execution while replaying old logs, leaving no
+// Groth16 artifacts on disk and forcing a full re-compile in integration.
+// Timeout 0 means no limit; e.g. 120s caps long runs.
 
 package main
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
-type TestResults struct {
-	Timestamp        string                 `json:"timestamp"`
-	UnitTests        TestSuiteResults       `json:"unit_tests"`
-	IntegrationTests IntegrationTestResults `json:"integration_tests"`
-	Coverage         string                 `json:"coverage,omitempty"`
-	AllPassed        bool                   `json:"all_passed"`
-	TotalTests       int                    `json:"total_tests"`
-	PassedTests      int                    `json:"passed_tests"`
-	FailedTests      int                    `json:"failed_tests"`
-	SkippedTests     int                    `json:"skipped_tests"`
-}
-
 type TestSuiteResults struct {
-	Passed bool   `json:"passed"`
-	Output string `json:"output"`
-	Error  string `json:"error,omitempty"`
+	Passed bool
+	Output string
+	Error  string
 }
 
 type IntegrationTestResults struct {
 	TestSuiteResults
-	Categories TestCategoryResults `json:"categories"`
+	Categories TestCategoryResults
 }
 
 type TestCategoryResults struct {
-	MPC           CategoryStats `json:"mpc"`
-	PostQuantum   CategoryStats `json:"post_quantum"`
-	Protocol      CategoryStats `json:"protocol"`
-	Unlinkability CategoryStats `json:"unlinkability"`
-	Distribution  CategoryStats `json:"distribution"`
-	ResultQuery   CategoryStats `json:"result_query"`
-	Handlers      CategoryStats `json:"handlers"`
-	Session       CategoryStats `json:"session"`
+	Distribution CategoryStats
+	Handlers     CategoryStats
+	Revocation   CategoryStats
 }
 
 type CategoryStats struct {
-	Total   int `json:"total"`
-	Passed  int `json:"passed"`
-	Failed  int `json:"failed"`
-	Skipped int `json:"skipped"`
+	Total   int
+	Passed  int
+	Failed  int
+	Skipped int
+}
+
+type skipInfo struct {
+	name   string
+	reason string
 }
 
 func main() {
-	var outputDir string
-	// Go: -timeout 0 means no limit (run until all tests finish).
-	timeout := "0"
+	timeout := parseArgsTimeout()
 
-	if len(os.Args) >= 2 {
-		outputDir = os.Args[1]
-		// If base directory provided, add timestamp
-		if !strings.Contains(outputDir, "_") || len(outputDir) < 10 {
-			timestamp := time.Now().Format("2006-01-02_15-04-05")
-			outputDir = filepath.Join(outputDir, timestamp)
-		}
-	} else {
-		// Create timestamped directory if not provided
-		timestamp := time.Now().Format("2006-01-02_15-04-05")
-		outputDir = filepath.Join("results", "tests", timestamp)
-	}
+	printIntro(timeout)
 
-	if len(os.Args) >= 3 {
-		timeout = os.Args[2]
-	}
-
-	results := &TestResults{
-		Timestamp: time.Now().Format(time.RFC3339),
-	}
-
-	// Ensure output directory exists before writing coverage or results
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Println("=== Running UMPC Test Suite ===")
+	fmt.Println("  (1) Unit tests — packages under test/unit/")
+	fmt.Println("      (go test output streams live; Groth16 setup can take a long time)")
 	fmt.Println()
-	fmt.Printf("Test timeout: %s\n", timeout)
-	fmt.Println()
-
-	// Run unit tests
-	fmt.Println("1. Running unit tests...")
 	unitResults := runTestSuite("./test/unit/...", timeout)
-	results.UnitTests = unitResults
 	if unitResults.Passed {
-		fmt.Println("   [OK] Unit tests passed")
+		fmt.Println("      Status: OK — all unit packages reported success.")
 	} else {
-		fmt.Printf("   [FAIL] Unit tests failed: %s\n", unitResults.Error)
+		fmt.Printf("      Status: FAIL — %s\n", unitResults.Error)
 	}
 	fmt.Println()
 
-	// Run integration tests with categorization
-	fmt.Println("2. Running integration tests...")
+	fmt.Println("  (2) Integration tests — packages under test/integration/")
+	fmt.Println("      — streaming go test")
+	fmt.Println()
 	integrationResults := runIntegrationTests(timeout)
-	results.IntegrationTests = integrationResults
 	if integrationResults.Passed {
-		fmt.Println("   [OK] Integration tests passed")
+		fmt.Println("      Status: OK — all integration packages reported success.")
 	} else {
 		if integrationResults.Error != "" {
-			fmt.Printf("   [FAIL] Integration tests failed: %s\n", integrationResults.Error)
+			fmt.Printf("      Status: FAIL — %s\n", integrationResults.Error)
 		} else {
-			fmt.Println("   [FAIL] Integration tests failed (check output for details)")
+			fmt.Println("      Status: FAIL — see go test output above.")
 		}
 	}
 
-	// Print category breakdown only if tests ran (not build failure)
 	isBuildFailure := strings.Contains(integrationResults.Output, "build failed") ||
 		strings.Contains(integrationResults.Output, "undefined:")
 	if !isBuildFailure {
 		fmt.Println()
-		fmt.Println("   Integration Test Categories:")
-		printCategoryStats("MPC", integrationResults.Categories.MPC)
-		printCategoryStats("Post-Quantum", integrationResults.Categories.PostQuantum)
-		printCategoryStats("Protocol Flow", integrationResults.Categories.Protocol)
-		printCategoryStats("Unlinkability", integrationResults.Categories.Unlinkability)
-		printCategoryStats("Distribution", integrationResults.Categories.Distribution)
-		printCategoryStats("Result Query", integrationResults.Categories.ResultQuery)
-		printCategoryStats("Handlers", integrationResults.Categories.Handlers)
-		printCategoryStats("Session Management", integrationResults.Categories.Session)
+		fmt.Println("  Integration tests (grouped by theme):")
+		printCategoryStats("    Distribution", integrationResults.Categories.Distribution)
+		printCategoryStats("    Handlers    ", integrationResults.Categories.Handlers)
+		printCategoryStats("    Revocation  ", integrationResults.Categories.Revocation)
 		fmt.Println()
 	} else {
 		fmt.Println()
-		fmt.Println("   [NOTE] Categories not available due to build failure")
+		fmt.Println("  [NOTE] Theme grouping skipped (build failure).")
 		fmt.Println()
 	}
 
-	// Generate coverage
-	fmt.Println("3. Generating test coverage...")
-	coveragePath := filepath.Join(outputDir, "coverage.out")
-	coverageHTML := filepath.Join(outputDir, "coverage.html")
-	if err := generateCoverage(coveragePath, coverageHTML); err != nil {
-		fmt.Printf("   [WARN] Coverage generation failed: %v\n", err)
-	} else {
-		results.Coverage = coveragePath
-		fmt.Printf("   [OK] Coverage saved to: %s\n", coveragePath)
-	}
-	fmt.Println()
+	combined := unitResults.Output + "\n" + integrationResults.Output
+	totalTests := countTests(unitResults.Output) + countTests(integrationResults.Output)
+	passedTests := countPassed(unitResults.Output) + countPassed(integrationResults.Output)
+	failedTests := countFailed(unitResults.Output) + countFailed(integrationResults.Output)
+	skippedTests := countSkipped(unitResults.Output) + countSkipped(integrationResults.Output)
+	allPassed := unitResults.Passed && integrationResults.Passed && failedTests == 0
 
-	// Calculate summary
-	results.TotalTests = countTests(results.UnitTests.Output) + countTests(results.IntegrationTests.Output)
-	results.PassedTests = countPassed(results.UnitTests.Output) + countPassed(results.IntegrationTests.Output)
-	results.FailedTests = countFailed(results.UnitTests.Output) + countFailed(results.IntegrationTests.Output)
-	results.SkippedTests = countSkipped(results.UnitTests.Output) + countSkipped(results.IntegrationTests.Output)
-	results.AllPassed = results.UnitTests.Passed && results.IntegrationTests.Passed && results.FailedTests == 0
+	printSummaryBox(totalTests, passedTests, failedTests, skippedTests, allPassed, isBuildFailure)
 
-	// Print summary
-	fmt.Println("=== Test Summary ===")
-	fmt.Printf("Total Tests: %d\n", results.TotalTests)
-	fmt.Printf("Passed: %d\n", results.PassedTests)
-	if results.FailedTests > 0 {
-		fmt.Printf("Failed: %d\n", results.FailedTests)
-		// Show helpful message if build failure
-		if strings.Contains(results.IntegrationTests.Output, "build failed") || strings.Contains(results.IntegrationTests.Output, "undefined:") {
-			fmt.Println("   [NOTE] Build failure detected - check compilation errors above")
-		}
-	} else {
-		fmt.Printf("Failed: %d\n", results.FailedTests)
+	if skippedTests > 0 {
+		skips := parseSkips(combined)
+		printSkipDetails(skips)
 	}
-	if results.SkippedTests > 0 {
-		fmt.Printf("Skipped: %d\n", results.SkippedTests)
-	}
-	if results.AllPassed {
-		fmt.Println("[OK] All tests passed")
-	} else {
-		fmt.Println("[FAIL] Some tests failed")
-		if !results.UnitTests.Passed {
-			fmt.Println("   - Unit tests failed")
-		}
-		if !results.IntegrationTests.Passed {
-			fmt.Println("   - Integration tests failed")
-			if integrationResults.Error != "" {
-				fmt.Printf("     Error: %s\n", integrationResults.Error)
-			}
-		}
-	}
-	fmt.Println()
 
-	// Save results
-	if err := saveTestResults(outputDir, results); err != nil {
-		fmt.Fprintf(os.Stderr, "Error saving results: %v\n", err)
+	if !allPassed {
+		fmt.Println("────────────────────────────────────────────────────────")
+		fmt.Println("  Action: fix failing tests above, then re-run: make test")
+		fmt.Println("────────────────────────────────────────────────────────")
 		os.Exit(1)
 	}
-	fmt.Printf("Results saved to: %s\n", outputDir)
+
+	fmt.Println("────────────────────────────────────────────────────────")
+	fmt.Println("  Next: make build  |  make all-validate  (benchmarks + CSVs)")
+	fmt.Println("────────────────────────────────────────────────────────")
+	fmt.Println()
 }
 
-func printCategoryStats(name string, stats CategoryStats) {
-	if stats.Total > 0 {
-		status := "[OK]"
-		if stats.Failed > 0 {
-			status = "[FAIL]"
-		} else if stats.Skipped == stats.Total {
-			status = "[SKIP]"
+func parseArgsTimeout() string {
+	timeout := "0"
+	var positional []string
+	for _, a := range os.Args[1:] {
+		if strings.HasPrefix(a, "-") {
+			continue
 		}
-		fmt.Printf("     %s %s: %d passed, %d failed, %d skipped (total: %d)\n",
-			status, name, stats.Passed, stats.Failed, stats.Skipped, stats.Total)
+		positional = append(positional, a)
+	}
+	if len(positional) > 0 {
+		timeout = positional[0]
+	}
+	return timeout
+}
+
+// goTestParallelism returns the -p flag for go test. Default "1" runs one test
+// package at a time — avoids OOM/SIGTERM on WSL and laptops when many packages
+// (and Groth16) would otherwise run in parallel. Set TSIG_GO_TEST_P to raise it.
+func goTestParallelism() string {
+	p := strings.TrimSpace(os.Getenv("TSIG_GO_TEST_P"))
+	if p == "" {
+		return "1"
+	}
+	return p
+}
+
+func printIntro(timeout string) {
+	fmt.Println()
+	fmt.Println("╔══════════════════════════════════════════════════════════════════╗")
+	fmt.Println("║  TSIG — test suite (research prototype)                          ║")
+	fmt.Println("╚══════════════════════════════════════════════════════════════════╝")
+	fmt.Println()
+	fmt.Println("  What runs:")
+	printScopePackages()
+	fmt.Println("  Cryptography: all tests execute (including Groth16 π_nonrev); no optional skips.")
+	fmt.Printf("  Go test timeout: %s  (0 = no limit)\n", timeout)
+	fmt.Printf("  go test parallelism: -p %s  (default 1 for WSL/RAM safety; override: TSIG_GO_TEST_P=8)\n", goTestParallelism())
+	fmt.Println("  go test: -count=1  (no package result cache — avoids stale zkproof logs without on-disk Groth16 keys)")
+	fmt.Println()
+	fmt.Println("────────────────────────────────────────────────────────")
+	fmt.Println()
+}
+
+func printScopePackages() {
+	unit := listPackages("./test/unit/...")
+	integration := listPackages("./test/integration/...")
+	if len(unit) > 0 {
+		fmt.Println("    • Unit packages:")
+		for _, p := range unit {
+			fmt.Printf("        - %s\n", shortImport(p))
+		}
 	} else {
-		// Show category even if no tests found (for clarity)
-		fmt.Printf("     [INFO] %s: No tests found in this category\n", name)
+		fmt.Println("    • Unit packages: (could not list — is go in PATH?)")
+	}
+	if len(integration) > 0 {
+		fmt.Println("    • Integration packages:")
+		for _, p := range integration {
+			fmt.Printf("        - %s\n", shortImport(p))
+		}
+	} else {
+		fmt.Println("    • Integration packages: (could not list)")
+	}
+	fmt.Println("    • Covered areas: crypto (BLS/PS), credentials, pseudonyms, ZK proofs,")
+	fmt.Println("      coordinator/admission, protocol messages, transport, integration flows.")
+}
+
+func shortImport(path string) string {
+	// tsig/test/unit/crypto -> test/unit/crypto
+	if i := strings.Index(path, "/test/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+func listPackages(pattern string) []string {
+	cmd := exec.Command("go", "list", "-e", pattern)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	var pkgs []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			pkgs = append(pkgs, line)
+		}
+	}
+	return pkgs
+}
+
+func printSummaryBox(total, passed, failed, skipped int, allPassed, buildFail bool) {
+	fmt.Println("────────────────────────────────────────────────────────")
+	fmt.Println("  Summary")
+	fmt.Println("────────────────────────────────────────────────────────")
+	fmt.Printf("  Total test runs (subtests included in counts): %d\n", total)
+	fmt.Printf("  Passed:  %d\n", passed)
+	fmt.Printf("  Failed:  %d\n", failed)
+	if skipped > 0 {
+		fmt.Printf("  Skipped: %d  (see list below — explicit t.Skip or build constraints)\n", skipped)
+	} else {
+		fmt.Println("  Skipped: 0")
+	}
+	fmt.Println()
+	if allPassed {
+		fmt.Println("  Result: OK — all executed tests passed.")
+	} else {
+		fmt.Println("  Result: FAIL — at least one test did not pass.")
+		if buildFail {
+			fmt.Println("  Hint:    look for compile errors in the output above.")
+		}
+	}
+	fmt.Println()
+}
+
+func parseSkips(output string) []skipInfo {
+	var out []skipInfo
+	lines := strings.Split(output, "\n")
+	skipRE := regexp.MustCompile(`^--- SKIP:\s+(Test\S+)\s`)
+
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		m := skipRE.FindStringSubmatch(line)
+		if len(m) < 2 {
+			continue
+		}
+		name := m[1]
+		reason := ""
+		// Reason usually on the line before --- SKIP (go prints file:line: message)
+		for j := i - 1; j >= 0 && j >= i-4; j-- {
+			t := strings.TrimSpace(lines[j])
+			if strings.Contains(t, "_test.go:") && strings.Contains(t, ":") {
+				if idx := strings.Index(t, ": "); idx > 0 {
+					reason = strings.TrimSpace(t[idx+2:])
+					break
+				}
+			}
+		}
+		if reason == "" && i+1 < len(lines) {
+			t := strings.TrimSpace(lines[i+1])
+			if !strings.HasPrefix(t, "===") && strings.Contains(t, "_test.go:") {
+				if idx := strings.Index(t, ": "); idx > 0 {
+					reason = strings.TrimSpace(t[idx+2:])
+				}
+			}
+		}
+		if reason == "" {
+			reason = "(no message — check test source)"
+		}
+		out = append(out, skipInfo{name: name, reason: reason})
+	}
+	return out
+}
+
+func printSkipDetails(skips []skipInfo) {
+	if len(skips) == 0 {
+		return
+	}
+	fmt.Println("  Skipped tests (not executed in this run):")
+	seen := make(map[string]bool)
+	for _, s := range skips {
+		if seen[s.name] {
+			continue
+		}
+		seen[s.name] = true
+		fmt.Printf("    • %s\n", s.name)
+		fmt.Printf("      %s\n", wrapIndent(s.reason, 6))
+	}
+	fmt.Println()
+	fmt.Println("  Skips should be rare; if present, see the reason on each --- SKIP line above.")
+	fmt.Println()
+}
+
+func wrapIndent(s string, indent int) string {
+	if len(s) <= 90 {
+		return s
+	}
+	return s[:87] + "..."
+}
+
+func printCategoryStats(label string, stats CategoryStats) {
+	if stats.Total > 0 {
+		status := "OK"
+		if stats.Failed > 0 {
+			status = "FAIL"
+		} else if stats.Skipped == stats.Total {
+			status = "SKIP"
+		}
+		fmt.Printf("      [%s] %s  pass %d  fail %d  skip %d  (total %d)\n",
+			status, label, stats.Passed, stats.Failed, stats.Skipped, stats.Total)
+	} else {
+		fmt.Printf("      [ .. ] %s  (no matching tests in this group)\n", label)
 	}
 }
 
 func runTestSuite(testPath, timeout string) TestSuiteResults {
-	args := []string{"test", "-v", testPath}
-	// Empty means omit (caller should pass "0" for no limit).
+	args := []string{"test", "-count=1", "-p", goTestParallelism(), "-v", testPath}
 	if timeout != "" {
 		args = append(args, "-timeout", timeout)
 	}
 	cmd := exec.Command("go", args...)
-	output, err := cmd.CombinedOutput()
-	outputStr := string(output)
+	var buf bytes.Buffer
+	cmd.Stdout = io.MultiWriter(os.Stdout, &buf)
+	cmd.Stderr = io.MultiWriter(os.Stderr, &buf)
+	err := cmd.Run()
+	outputStr := buf.String()
 
-	// Check for build failures (compilation errors)
 	isBuildFailure := strings.Contains(outputStr, "build failed") ||
 		strings.Contains(outputStr, "undefined:") ||
 		strings.Contains(outputStr, "cannot use") ||
 		strings.Contains(outputStr, "missing return") ||
 		strings.Contains(outputStr, "syntax error")
 
-	// Check for PASS in output (even if exit code is non-zero due to skipped tests)
-	passed := strings.Contains(outputStr, "PASS") && !strings.Contains(outputStr, "FAIL") && !isBuildFailure
+	// Require go test's exit status — do not infer pass from "PASS" substrings alone.
+	// Otherwise a package can print --- PASS for early tests, then be SIGTERM'd during
+	// Groth16 setup: output still contains "PASS" but keys are never written and err != nil.
+	hasTestFail := strings.Contains(outputStr, "--- FAIL:") || strings.Contains(outputStr, "\nFAIL\t")
+	passed := err == nil && !isBuildFailure && !hasTestFail
 
 	errorMsg := ""
-	if err != nil || isBuildFailure {
-		if isBuildFailure {
-			// Extract compilation error details - get the first meaningful error line
-			lines := strings.Split(outputStr, "\n")
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				if strings.Contains(line, "undefined:") ||
-					strings.Contains(line, "build failed") ||
-					strings.Contains(line, "cannot use") ||
-					strings.Contains(line, "missing return") ||
-					strings.Contains(line, "syntax error") {
-					// Take first 120 chars to avoid overly long error messages
-					if len(line) > 120 {
-						errorMsg = line[:120] + "..."
-					} else {
-						errorMsg = line
-					}
-					break
-				}
+	if isBuildFailure {
+		lines := strings.Split(outputStr, "\n")
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
 			}
-			if errorMsg == "" {
-				errorMsg = "Compilation error - check test output for details"
-			}
-		} else if !strings.Contains(outputStr, "SKIP") {
-			// For non-build errors, use the exit status message
-			if err.Error() != "" {
-				errorMsg = err.Error()
-			} else {
-				errorMsg = "Test execution failed"
+			if strings.Contains(line, "undefined:") ||
+				strings.Contains(line, "build failed") ||
+				strings.Contains(line, "cannot use") ||
+				strings.Contains(line, "missing return") ||
+				strings.Contains(line, "syntax error") {
+				if len(line) > 120 {
+					errorMsg = line[:120] + "..."
+				} else {
+					errorMsg = line
+				}
+				break
 			}
 		}
+		if errorMsg == "" {
+			errorMsg = "Compilation error - check test output for details"
+		}
+	} else if err != nil {
+		if err.Error() != "" {
+			errorMsg = err.Error()
+		} else {
+			errorMsg = "Test execution failed"
+		}
+	} else if hasTestFail {
+		errorMsg = "one or more tests failed (see --- FAIL: or package FAIL lines above)"
 	}
 
 	return TestSuiteResults{
@@ -282,10 +385,7 @@ func runTestSuite(testPath, timeout string) TestSuiteResults {
 }
 
 func runIntegrationTests(timeout string) IntegrationTestResults {
-	// Run all integration tests
 	allResults := runTestSuite("./test/integration/...", timeout)
-
-	// Categorize tests
 	categories := categorizeTests(allResults.Output)
 
 	return IntegrationTestResults{
@@ -297,42 +397,19 @@ func runIntegrationTests(timeout string) IntegrationTestResults {
 func categorizeTests(output string) TestCategoryResults {
 	categories := TestCategoryResults{}
 
-	// Define test patterns for each category
-	mpcPatterns := []string{
-		"TestMPC", "TestAllMPCFunctions", "TestMPCFunction",
-	}
-	pqPatterns := []string{
-		"TestPQ", "TestPQEndToEnd", "TestPQMultiple", "TestPQDuplicate", "TestPQMode", "TestPQZK", "TestPQProtocol", "TestPQCoordinator",
-	}
-	protocolPatterns := []string{
-		"TestFullProtocolFlow", "TestMultipleParticipants", "TestDuplicatePseudonym", "TestSessionNotInitialized",
-		"TestHandle", "TestRegister",
-	}
-	unlinkabilityPatterns := []string{
-		"TestUnlinkability",
-	}
 	distributionPatterns := []string{
 		"TestDistribute", "TestGetResult", "TestRetry", "TestHasDistribution", "TestGetDistribution",
 	}
-	resultQueryPatterns := []string{
-		"TestResultQuery",
-	}
-	handlersPatterns := []string{
+	handlerPatterns := []string{
 		"TestHandle", "TestRegister",
 	}
-	sessionPatterns := []string{
-		"TestSessionStatus", "TestSessionCancellation", "TestSessionDeadline",
+	revocationPatterns := []string{
+		"TestAdmission", "TestRevocation", "TestMultipleRevocation",
 	}
 
-	// Count tests in each category
-	categories.MPC = countCategoryTests(output, mpcPatterns)
-	categories.PostQuantum = countCategoryTests(output, pqPatterns)
-	categories.Protocol = countCategoryTests(output, protocolPatterns)
-	categories.Unlinkability = countCategoryTests(output, unlinkabilityPatterns)
 	categories.Distribution = countCategoryTests(output, distributionPatterns)
-	categories.ResultQuery = countCategoryTests(output, resultQueryPatterns)
-	categories.Handlers = countCategoryTests(output, handlersPatterns)
-	categories.Session = countCategoryTests(output, sessionPatterns)
+	categories.Handlers = countCategoryTests(output, handlerPatterns)
+	categories.Revocation = countCategoryTests(output, revocationPatterns)
 
 	return categories
 }
@@ -341,10 +418,9 @@ func countCategoryTests(output string, patterns []string) CategoryStats {
 	stats := CategoryStats{}
 	lines := strings.Split(output, "\n")
 
-	testMap := make(map[string]string) // Track tests: name -> status (empty, PASS, FAIL, SKIP)
+	testMap := make(map[string]string)
 
 	for _, line := range lines {
-		// Check for test run
 		if strings.Contains(line, "=== RUN") {
 			for _, pattern := range patterns {
 				if strings.Contains(line, pattern) {
@@ -358,10 +434,8 @@ func countCategoryTests(output string, patterns []string) CategoryStats {
 			}
 		}
 
-		// Check for test results - look for PASS/FAIL/SKIP lines that contain the test name
 		for testName, status := range testMap {
 			if status == "RUNNING" {
-				// Check if this line contains the test name and a result marker
 				if strings.Contains(line, testName) {
 					if strings.Contains(line, "--- PASS:") {
 						stats.Passed++
@@ -378,9 +452,7 @@ func countCategoryTests(output string, patterns []string) CategoryStats {
 		}
 	}
 
-	// If we found tests but no results (e.g., build failure), mark as failed
 	if stats.Total > 0 && stats.Passed == 0 && stats.Failed == 0 && stats.Skipped == 0 {
-		// Check if there's a build failure
 		if strings.Contains(output, "build failed") || strings.Contains(output, "undefined:") {
 			stats.Failed = stats.Total
 		}
@@ -390,7 +462,6 @@ func countCategoryTests(output string, patterns []string) CategoryStats {
 }
 
 func extractTestName(line string) string {
-	// Extract test name from "=== RUN   TestName" or "=== RUN   TestName/Subtest"
 	re := regexp.MustCompile(`=== RUN\s+(Test[^\s/]+)`)
 	matches := re.FindStringSubmatch(line)
 	if len(matches) > 1 {
@@ -399,20 +470,7 @@ func extractTestName(line string) string {
 	return ""
 }
 
-func generateCoverage(outPath, htmlPath string) error {
-	// Generate coverage profile for all tests (no time limit; same as main test run default).
-	cmd := exec.Command("go", "test", "-timeout", "0", "-coverprofile", outPath, "./test/...")
-	if err := cmd.Run(); err != nil {
-		return err
-	}
-
-	// Generate HTML coverage
-	cmd = exec.Command("go", "tool", "cover", "-html", outPath, "-o", htmlPath)
-	return cmd.Run()
-}
-
 func countTests(output string) int {
-	// Count "=== RUN" lines
 	count := 0
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
@@ -424,7 +482,6 @@ func countTests(output string) int {
 }
 
 func countPassed(output string) int {
-	// Count "--- PASS:" lines
 	count := 0
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
@@ -436,7 +493,6 @@ func countPassed(output string) int {
 }
 
 func countFailed(output string) int {
-	// Count "--- FAIL:" lines
 	count := 0
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
@@ -448,7 +504,6 @@ func countFailed(output string) int {
 }
 
 func countSkipped(output string) int {
-	// Count "--- SKIP:" lines
 	count := 0
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
@@ -457,79 +512,4 @@ func countSkipped(output string) int {
 		}
 	}
 	return count
-}
-
-func saveTestResults(outputDir string, results *TestResults) error {
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return err
-	}
-
-	// Save JSON summary
-	jsonPath := filepath.Join(outputDir, "test_summary.json")
-	jsonData, err := json.MarshalIndent(results, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(jsonPath, jsonData, 0644); err != nil {
-		return err
-	}
-
-	// Save unit test output
-	unitPath := filepath.Join(outputDir, "unit_tests.txt")
-	if err := os.WriteFile(unitPath, []byte(results.UnitTests.Output), 0644); err != nil {
-		return err
-	}
-
-	// Save integration test output
-	integrationPath := filepath.Join(outputDir, "integration_tests.txt")
-	if err := os.WriteFile(integrationPath, []byte(results.IntegrationTests.Output), 0644); err != nil {
-		return err
-	}
-
-	// Save text summary
-	summaryPath := filepath.Join(outputDir, "test_summary.txt")
-	var summary strings.Builder
-	summary.WriteString("=== UMPC Test Results Summary ===\n\n")
-	summary.WriteString(fmt.Sprintf("Timestamp: %s\n\n", results.Timestamp))
-	summary.WriteString(fmt.Sprintf("Total Tests: %d\n", results.TotalTests))
-	summary.WriteString(fmt.Sprintf("Passed: %d\n", results.PassedTests))
-	summary.WriteString(fmt.Sprintf("Failed: %d\n", results.FailedTests))
-	if results.SkippedTests > 0 {
-		summary.WriteString(fmt.Sprintf("Skipped: %d\n", results.SkippedTests))
-	}
-	summary.WriteString(fmt.Sprintf("\nUnit Tests: "))
-	if results.UnitTests.Passed {
-		summary.WriteString("[PASS]\n")
-	} else {
-		summary.WriteString(fmt.Sprintf("[FAIL] %s\n", results.UnitTests.Error))
-	}
-
-	summary.WriteString(fmt.Sprintf("\nIntegration Tests:\n"))
-	summary.WriteString(fmt.Sprintf("  Overall: "))
-	if results.IntegrationTests.Passed {
-		summary.WriteString("[PASS]\n")
-	} else {
-		summary.WriteString(fmt.Sprintf("[FAIL] %s\n", results.IntegrationTests.Error))
-	}
-
-	// Add category breakdown
-	cat := results.IntegrationTests.Categories
-	summary.WriteString(fmt.Sprintf("\n  Categories:\n"))
-	summary.WriteString(fmt.Sprintf("    MPC: %d passed, %d failed, %d skipped\n", cat.MPC.Passed, cat.MPC.Failed, cat.MPC.Skipped))
-	summary.WriteString(fmt.Sprintf("    Post-Quantum: %d passed, %d failed, %d skipped\n", cat.PostQuantum.Passed, cat.PostQuantum.Failed, cat.PostQuantum.Skipped))
-	summary.WriteString(fmt.Sprintf("    Protocol Flow: %d passed, %d failed, %d skipped\n", cat.Protocol.Passed, cat.Protocol.Failed, cat.Protocol.Skipped))
-	summary.WriteString(fmt.Sprintf("    Unlinkability: %d passed, %d failed, %d skipped\n", cat.Unlinkability.Passed, cat.Unlinkability.Failed, cat.Unlinkability.Skipped))
-	summary.WriteString(fmt.Sprintf("    Distribution: %d passed, %d failed, %d skipped\n", cat.Distribution.Passed, cat.Distribution.Failed, cat.Distribution.Skipped))
-	summary.WriteString(fmt.Sprintf("    Result Query: %d passed, %d failed, %d skipped\n", cat.ResultQuery.Passed, cat.ResultQuery.Failed, cat.ResultQuery.Skipped))
-	summary.WriteString(fmt.Sprintf("    Handlers: %d passed, %d failed, %d skipped\n", cat.Handlers.Passed, cat.Handlers.Failed, cat.Handlers.Skipped))
-	summary.WriteString(fmt.Sprintf("    Session Management: %d passed, %d failed, %d skipped\n", cat.Session.Passed, cat.Session.Failed, cat.Session.Skipped))
-
-	summary.WriteString(fmt.Sprintf("\nOverall Status: "))
-	if results.AllPassed {
-		summary.WriteString("[PASS]\n")
-	} else {
-		summary.WriteString("[FAIL]\n")
-	}
-
-	return os.WriteFile(summaryPath, []byte(summary.String()), 0644)
 }

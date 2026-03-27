@@ -8,9 +8,9 @@ import (
 	"log"
 	"os"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/zkproof"
 )
 
 // ============================================================================
@@ -41,11 +41,11 @@ func SerializeMessage(msg *Message) ([]byte, error) {
 
 	// Simple JSON serialization for experimental purposes
 	// For full implementation, would use binary encoding for efficiency
-	// Convert byte slices to strings for JSON compatibility
+	// Use base64 encoding for binary fields to prevent UTF-8 corruption
 	data := map[string]interface{}{
 		"type":       int(msg.Type),
-		"session_id": string(msg.SessionID), // Convert to string for JSON
-		"payload":    string(msg.Payload),   // Convert to string for JSON
+		"session_id": base64.StdEncoding.EncodeToString(msg.SessionID),
+		"payload":    base64.StdEncoding.EncodeToString(msg.Payload),
 		"timestamp":  msg.Timestamp,
 	}
 
@@ -68,9 +68,15 @@ func DeserializeMessage(data []byte) (*Message, error) {
 	}
 
 	if sessionIDStr, ok := msgData["session_id"].(string); ok {
-		msg.SessionID = []byte(sessionIDStr)
+		decoded, err := base64.StdEncoding.DecodeString(sessionIDStr)
+		if err != nil {
+			// Fallback: treat as raw string for backward compatibility
+			msg.SessionID = []byte(sessionIDStr)
+		} else {
+			msg.SessionID = decoded
+		}
 	} else if sessionIDVal, ok := msgData["session_id"].([]interface{}); ok {
-		// Fallback to array format
+		// Legacy array format
 		msg.SessionID = make([]byte, len(sessionIDVal))
 		for i, v := range sessionIDVal {
 			if b, ok := v.(float64); ok {
@@ -80,9 +86,15 @@ func DeserializeMessage(data []byte) (*Message, error) {
 	}
 
 	if payloadStr, ok := msgData["payload"].(string); ok {
-		msg.Payload = []byte(payloadStr)
+		decoded, err := base64.StdEncoding.DecodeString(payloadStr)
+		if err != nil {
+			// Fallback: treat as raw string for backward compatibility
+			msg.Payload = []byte(payloadStr)
+		} else {
+			msg.Payload = decoded
+		}
 	} else if payloadVal, ok := msgData["payload"].([]interface{}); ok {
-		// Fallback to array format
+		// Legacy array format
 		msg.Payload = make([]byte, len(payloadVal))
 		for i, v := range payloadVal {
 			if b, ok := v.(float64); ok {
@@ -130,7 +142,6 @@ func SerializePseudonymSubmission(sub *PseudonymSubmission) ([]byte, error) {
 		"attributes":         base64.StdEncoding.EncodeToString(sub.Attributes),
 		"expiry_time":        sub.ExpiryTime,
 		"zk_proof":           base64.StdEncoding.EncodeToString(sub.ZKProof),
-		"cryptographic_mode": int(sub.CryptographicMode),
 	}
 
 	// Include pseudonym bytes (always include for consistency)
@@ -147,13 +158,6 @@ func DeserializePseudonymSubmission(data []byte) (*PseudonymSubmission, error) {
 	}
 
 	sub := &PseudonymSubmission{}
-
-	// Deserialize cryptographic mode early (defaults to classical if missing).
-	if modeVal, ok := subData["cryptographic_mode"]; ok {
-		if mode, ok := modeVal.(float64); ok {
-			sub.CryptographicMode = CryptographicMode(int(mode))
-		}
-	}
 
 	// Deserialize pseudonym_bytes (try primary field first, then fallback to pseudonym field)
 	var deserializationErr error
@@ -277,14 +281,14 @@ func DeserializeZKProof(data []byte) (*zkproof.ZKProof, error) {
 		if len(preview) > 100 {
 			preview = preview[:100]
 		}
-		if os.Getenv("UMPC_DEBUG_SERIALIZATION") == "1" {
+		if os.Getenv("TSIG_DEBUG_SERIALIZATION") == "1" {
 			log.Printf("DEBUG DeserializeZKProof: Invalid JSON data (length: %d, first 100 bytes: %q)", len(data), string(preview))
 		}
 		return nil, fmt.Errorf("ZK proof data is not valid JSON (first 100 bytes: %q)", string(preview))
 	}
 
 	// Debug logging: log data length and preview (only if debug logging enabled)
-	if len(data) > 0 && os.Getenv("UMPC_DEBUG_SERIALIZATION") == "1" {
+	if len(data) > 0 && os.Getenv("TSIG_DEBUG_SERIALIZATION") == "1" {
 		preview := data
 		if len(preview) > 200 {
 			preview = preview[:200]
@@ -361,7 +365,6 @@ func SerializeSessionAnnouncement(ann *SessionAnnouncement) ([]byte, error) {
 		"min_participants":   ann.MinParticipants,
 		"max_participants":   ann.MaxParticipants,
 		"deadline":           ann.Deadline,
-		"cryptographic_mode": int(ann.CryptographicMode),
 	}
 	if len(ann.RequiredAttributes) > 0 {
 		data["required_attributes"] = base64.StdEncoding.EncodeToString(ann.RequiredAttributes)
@@ -414,13 +417,6 @@ func DeserializeSessionAnnouncement(data []byte) (*SessionAnnouncement, error) {
 	}
 	if deadline, ok := rawData["deadline"].(float64); ok {
 		ann.Deadline = int64(deadline)
-	}
-
-	// Handle cryptographic mode
-	if modeVal, ok := rawData["cryptographic_mode"]; ok {
-		if mode, ok := modeVal.(float64); ok {
-			ann.CryptographicMode = CryptographicMode(int(mode))
-		}
 	}
 
 	// Handle required attributes (optional)
@@ -491,9 +487,8 @@ func SerializeResultQuery(query *ResultQuery) ([]byte, error) {
 	}
 
 	data := map[string]interface{}{
-		"session_id":         base64.StdEncoding.EncodeToString(query.SessionID),
-		"pseudonym_bytes":    base64.StdEncoding.EncodeToString(query.PseudonymBytes[:]),
-		"cryptographic_mode": int(query.CryptographicMode),
+		"session_id":      base64.StdEncoding.EncodeToString(query.SessionID),
+		"pseudonym_bytes": base64.StdEncoding.EncodeToString(query.PseudonymBytes[:]),
 	}
 
 	return json.Marshal(data)
@@ -526,11 +521,332 @@ func DeserializeResultQuery(data []byte) (*ResultQuery, error) {
 		}
 	}
 
-	if modeVal, ok := queryData["cryptographic_mode"].(float64); ok {
-		query.CryptographicMode = CryptographicMode(int(modeVal))
-	}
-
 	return query, nil
+}
+
+// SerializeKeyShareResponse serializes a KeyShareResponse to JSON (byte fields base64).
+func SerializeKeyShareResponse(r *KeyShareResponse) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("key share response cannot be nil")
+	}
+	vss := make([]string, len(r.VSSCommitments))
+	for i, c := range r.VSSCommitments {
+		vss[i] = base64.StdEncoding.EncodeToString(c)
+	}
+	data := map[string]interface{}{
+		"session_id":        base64.StdEncoding.EncodeToString(r.SessionID),
+		"index":             r.Index,
+		"secret_share":      base64.StdEncoding.EncodeToString(r.SecretShare),
+		"group_public_key":  base64.StdEncoding.EncodeToString(r.GroupPublicKey),
+		"vss_commitments":   vss,
+		"message_to_sign":   base64.StdEncoding.EncodeToString(r.MessageToSign),
+		"signing_group_id":  base64.StdEncoding.EncodeToString(r.SigningGroupID),
+	}
+	return json.Marshal(data)
+}
+
+// DeserializeKeyShareResponse deserializes JSON produced by SerializeKeyShareResponse.
+func DeserializeKeyShareResponse(data []byte) (*KeyShareResponse, error) {
+	if len(data) == 0 {
+		return nil, errors.New("key share response data is empty")
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := &KeyShareResponse{}
+	if v, ok := raw["session_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "session_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SessionID = b
+	}
+	if err := jsonUint16(raw["index"], &out.Index); err != nil {
+		return nil, err
+	}
+	if v, ok := raw["secret_share"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "secret_share")
+		if err != nil {
+			return nil, err
+		}
+		out.SecretShare = b
+	}
+	if v, ok := raw["group_public_key"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "group_public_key")
+		if err != nil {
+			return nil, err
+		}
+		out.GroupPublicKey = b
+	}
+	if v, ok := raw["vss_commitments"]; ok {
+		arr, ok := v.([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("vss_commitments: expected array")
+		}
+		out.VSSCommitments = make([][]byte, len(arr))
+		for i, el := range arr {
+			b, err := deserializeVariableByteArrayFromJSON(el, "vss_commitments[]")
+			if err != nil {
+				return nil, err
+			}
+			out.VSSCommitments[i] = b
+		}
+	}
+	if v, ok := raw["message_to_sign"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "message_to_sign")
+		if err != nil {
+			return nil, err
+		}
+		out.MessageToSign = b
+	}
+	if v, ok := raw["signing_group_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "signing_group_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SigningGroupID = b
+	}
+	return out, nil
+}
+
+// SerializeFROSTRound1Start serializes a FROSTRound1Start to JSON.
+func SerializeFROSTRound1Start(r *FROSTRound1Start) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("FROST round1 start cannot be nil")
+	}
+	data := map[string]interface{}{
+		"session_id":      base64.StdEncoding.EncodeToString(r.SessionID),
+		"message_to_sign": base64.StdEncoding.EncodeToString(r.MessageToSign),
+	}
+	return json.Marshal(data)
+}
+
+// DeserializeFROSTRound1Start deserializes JSON produced by SerializeFROSTRound1Start.
+func DeserializeFROSTRound1Start(data []byte) (*FROSTRound1Start, error) {
+	if len(data) == 0 {
+		return nil, errors.New("FROST round1 start data is empty")
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := &FROSTRound1Start{}
+	if v, ok := raw["session_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "session_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SessionID = b
+	}
+	if v, ok := raw["message_to_sign"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "message_to_sign")
+		if err != nil {
+			return nil, err
+		}
+		out.MessageToSign = b
+	}
+	return out, nil
+}
+
+// SerializeFROSTCommitment serializes a FROSTCommitment to JSON.
+func SerializeFROSTCommitment(c *FROSTCommitment) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("FROST commitment cannot be nil")
+	}
+	data := map[string]interface{}{
+		"session_id": base64.StdEncoding.EncodeToString(c.SessionID),
+		"index":      c.Index,
+		"hiding":     base64.StdEncoding.EncodeToString(c.Hiding),
+		"binding":    base64.StdEncoding.EncodeToString(c.Binding),
+	}
+	return json.Marshal(data)
+}
+
+// DeserializeFROSTCommitment deserializes JSON produced by SerializeFROSTCommitment.
+func DeserializeFROSTCommitment(data []byte) (*FROSTCommitment, error) {
+	if len(data) == 0 {
+		return nil, errors.New("FROST commitment data is empty")
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := &FROSTCommitment{}
+	if v, ok := raw["session_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "session_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SessionID = b
+	}
+	if err := jsonUint16(raw["index"], &out.Index); err != nil {
+		return nil, err
+	}
+	if v, ok := raw["hiding"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "hiding")
+		if err != nil {
+			return nil, err
+		}
+		out.Hiding = b
+	}
+	if v, ok := raw["binding"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "binding")
+		if err != nil {
+			return nil, err
+		}
+		out.Binding = b
+	}
+	return out, nil
+}
+
+// SerializeFROSTCommitmentList serializes a FROSTCommitmentList to JSON.
+func SerializeFROSTCommitmentList(l *FROSTCommitmentList) ([]byte, error) {
+	if l == nil {
+		return nil, errors.New("FROST commitment list cannot be nil")
+	}
+	entries := make([]map[string]interface{}, len(l.Commitments))
+	for i := range l.Commitments {
+		c := &l.Commitments[i]
+		entries[i] = map[string]interface{}{
+			"session_id": base64.StdEncoding.EncodeToString(c.SessionID),
+			"index":      c.Index,
+			"hiding":     base64.StdEncoding.EncodeToString(c.Hiding),
+			"binding":    base64.StdEncoding.EncodeToString(c.Binding),
+		}
+	}
+	data := map[string]interface{}{
+		"session_id":    base64.StdEncoding.EncodeToString(l.SessionID),
+		"commitments": entries,
+	}
+	return json.Marshal(data)
+}
+
+// DeserializeFROSTCommitmentList deserializes JSON produced by SerializeFROSTCommitmentList.
+func DeserializeFROSTCommitmentList(data []byte) (*FROSTCommitmentList, error) {
+	if len(data) == 0 {
+		return nil, errors.New("FROST commitment list data is empty")
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := &FROSTCommitmentList{}
+	if v, ok := raw["session_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "session_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SessionID = b
+	}
+	if v, ok := raw["commitments"]; ok {
+		arr, ok := v.([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("commitments: expected array")
+		}
+		out.Commitments = make([]FROSTCommitment, len(arr))
+		for i, el := range arr {
+			m, ok := el.(map[string]interface{})
+			if !ok {
+				return nil, fmt.Errorf("commitments[%d]: expected object", i)
+			}
+			if sid, ok := m["session_id"]; ok {
+				b, err := deserializeVariableByteArrayFromJSON(sid, "session_id")
+				if err != nil {
+					return nil, err
+				}
+				out.Commitments[i].SessionID = b
+			}
+			if err := jsonUint16(m["index"], &out.Commitments[i].Index); err != nil {
+				return nil, err
+			}
+			if h, ok := m["hiding"]; ok {
+				b, err := deserializeVariableByteArrayFromJSON(h, "hiding")
+				if err != nil {
+					return nil, err
+				}
+				out.Commitments[i].Hiding = b
+			}
+			if bnd, ok := m["binding"]; ok {
+				b, err := deserializeVariableByteArrayFromJSON(bnd, "binding")
+				if err != nil {
+					return nil, err
+				}
+				out.Commitments[i].Binding = b
+			}
+		}
+	}
+	return out, nil
+}
+
+// SerializeFROSTPartialSig serializes a FROSTPartialSig to JSON.
+func SerializeFROSTPartialSig(s *FROSTPartialSig) ([]byte, error) {
+	if s == nil {
+		return nil, errors.New("FROST partial signature cannot be nil")
+	}
+	data := map[string]interface{}{
+		"session_id": base64.StdEncoding.EncodeToString(s.SessionID),
+		"index":      s.Index,
+		"z_i":        base64.StdEncoding.EncodeToString(s.ZI),
+	}
+	return json.Marshal(data)
+}
+
+// DeserializeFROSTPartialSig deserializes JSON produced by SerializeFROSTPartialSig.
+func DeserializeFROSTPartialSig(data []byte) (*FROSTPartialSig, error) {
+	if len(data) == 0 {
+		return nil, errors.New("FROST partial signature data is empty")
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := &FROSTPartialSig{}
+	if v, ok := raw["session_id"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "session_id")
+		if err != nil {
+			return nil, err
+		}
+		out.SessionID = b
+	}
+	if err := jsonUint16(raw["index"], &out.Index); err != nil {
+		return nil, err
+	}
+	if v, ok := raw["z_i"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "z_i")
+		if err != nil {
+			return nil, err
+		}
+		out.ZI = b
+	}
+	return out, nil
+}
+
+// jsonUint16 decodes a JSON number or integer into a uint16 field.
+func jsonUint16(v interface{}, out *uint16) error {
+	if v == nil {
+		return errors.New("missing uint16 field")
+	}
+	switch x := v.(type) {
+	case float64:
+		if x < 0 || x > 65535 || x != float64(uint16(x)) {
+			return fmt.Errorf("uint16 out of range: %v", x)
+		}
+		*out = uint16(x)
+		return nil
+	case json.Number:
+		n, err := x.Int64()
+		if err != nil {
+			return err
+		}
+		if n < 0 || n > 65535 {
+			return fmt.Errorf("uint16 out of range: %d", n)
+		}
+		*out = uint16(n)
+		return nil
+	default:
+		return fmt.Errorf("uint16: unsupported JSON type %T", v)
+	}
 }
 
 // ============================================================================
@@ -762,8 +1078,10 @@ func serializeProof(proof *zkproof.Proof) map[string]interface{} {
 	data := make(map[string]interface{})
 
 	if proof.Commitment1 != nil {
-		commitmentBytes, _ := classical.G1ToBytes(proof.Commitment1)
-		data["commitment1"] = base64.StdEncoding.EncodeToString(commitmentBytes)
+		commitmentBytes, err := classical.G1ToBytes(proof.Commitment1)
+		if err == nil {
+			data["commitment1"] = base64.StdEncoding.EncodeToString(commitmentBytes)
+		}
 	}
 
 	if proof.CommitmentKey != nil {
@@ -788,8 +1106,10 @@ func serializeProof(proof *zkproof.Proof) map[string]interface{} {
 	}
 
 	if proof.Response1 != nil {
-		responseBytes := classical.ScalarToBytes(proof.Response1)
-		data["response1"] = base64.StdEncoding.EncodeToString(responseBytes[:])
+		responseBytes, err := classical.ScalarToBytes(proof.Response1)
+		if err == nil {
+			data["response1"] = base64.StdEncoding.EncodeToString(responseBytes[:])
+		}
 	}
 
 	if proof.MessageHash != [32]byte{} {
@@ -805,12 +1125,16 @@ func serializeProof(proof *zkproof.Proof) map[string]interface{} {
 		}
 		sigData := make(map[string]interface{})
 		if proof.RandomizedSig.Sigma1 != nil {
-			sigma1Bytes, _ := classical.G1ToBytes(proof.RandomizedSig.Sigma1)
-			sigData["sigma1"] = base64.StdEncoding.EncodeToString(sigma1Bytes)
+			sigma1Bytes, err := classical.G1ToBytes(proof.RandomizedSig.Sigma1)
+			if err == nil {
+				sigData["sigma1"] = base64.StdEncoding.EncodeToString(sigma1Bytes)
+			}
 		}
 		if proof.RandomizedSig.Sigma2 != nil {
-			sigma2Bytes, _ := classical.G1ToBytes(proof.RandomizedSig.Sigma2)
-			sigData["sigma2"] = base64.StdEncoding.EncodeToString(sigma2Bytes)
+			sigma2Bytes, err := classical.G1ToBytes(proof.RandomizedSig.Sigma2)
+			if err == nil {
+				sigData["sigma2"] = base64.StdEncoding.EncodeToString(sigma2Bytes)
+			}
 		}
 		data["randomized_sig"] = sigData
 	}

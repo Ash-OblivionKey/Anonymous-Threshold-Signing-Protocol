@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
 )
 
 // TestCredentialClassicalSizeBreakdown analyzes the size breakdown of classical credentials
@@ -19,7 +19,7 @@ func TestCredentialClassicalSizeBreakdown(t *testing.T) {
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}

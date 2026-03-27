@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol"
 )
 
 // TestHandlePseudonymSubmission tests handling pseudonym submission
@@ -38,7 +38,7 @@ func TestHandlePseudonymSubmission(t *testing.T) {
 	userID := []byte("test_user_handlers")
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -118,14 +118,18 @@ func TestHandlePseudonymSubmission(t *testing.T) {
 		t.Errorf("Expected response type %d, got %d", protocol.MessageTypeAdmissionResponse, responseMsg.Type)
 	}
 
-	// Deserialize admission response
+	// Deserialize admission response and assert that the participant was admitted.
+	// The test generates a real credential and all three ZK proofs, so admission
+	// must succeed.  A failure here indicates a regression in proof generation,
+	// serialization, or verification.
 	var admissionResp protocol.AdmissionResponse
 	if err := json.Unmarshal(responseMsg.Payload, &admissionResp); err != nil {
 		t.Fatalf("Failed to deserialize admission response: %v", err)
 	}
-
-	// Note: Admission might fail due to invalid ZK proof (expected in test)
-	// We just verify the handler processes the message correctly
+	if !admissionResp.Accepted {
+		t.Errorf("admission must be accepted for a valid credential/proof bundle, got reason: %q",
+			admissionResp.Reason)
+	}
 }
 
 // TestHandleInputSubmission tests handling input submission
@@ -149,13 +153,27 @@ func TestHandleInputSubmission(t *testing.T) {
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)
 
-	// Create input submission
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("input_handler_user"), []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("Failed to issue credential: %v", err)
+	}
+	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+	if err != nil {
+		t.Fatalf("Failed to derive pseudonym: %v", err)
+	}
+	pb, err := classical.G1ToBytes(derivData.Pseudonym)
+	if err != nil {
+		t.Fatalf("Failed to serialize pseudonym: %v", err)
+	}
+	var pseudonymBytes [48]byte
+	copy(pseudonymBytes[:], pb[:48])
+
+	// Create input submission (48-byte G1 encoding matches a real derived pseudonym)
 	sub := &protocol.InputSubmission{
-		PseudonymBytes:    [48]byte{1, 2, 3, 4}, // Placeholder
-		SessionID:         sessionID,
-		ShareIndex:        0,
-		ShareValue:        []byte("test_share"),
-		CryptographicMode: protocol.CryptographicModeClassical,
+		PseudonymBytes: pseudonymBytes,
+		SessionID:      sessionID,
+		ShareIndex:     0,
+		ShareValue:     []byte("test_share"),
 	}
 
 	// Serialize submission
@@ -182,8 +200,16 @@ func TestHandleInputSubmission(t *testing.T) {
 		t.Fatal("Response message should not be nil")
 	}
 
-	// Note: Input submission might fail due to participant not admitted (expected)
-	// We just verify the handler processes the message correctly
+	// The participant was never admitted via ZK proof, so the handler rejects
+	// the submission.  We verify only that the handler returns a well-formed
+	// (non-nil, non-panicking) response — testing the success path requires a
+	// full admission flow (see frost_e2e_test.go).
+	if responseMsg.Type == protocol.MessageTypeError {
+		// Expected: handler returns error message for unadmitted participant.
+		return
+	}
+	// If for some reason the handler returns a non-error type, check the payload.
+	t.Logf("response type: %d, payload: %s", responseMsg.Type, string(responseMsg.Payload))
 }
 
 // TestHandleSessionAnnouncement tests handling session announcement

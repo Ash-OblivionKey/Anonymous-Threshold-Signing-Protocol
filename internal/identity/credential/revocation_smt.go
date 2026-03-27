@@ -1,3 +1,31 @@
+// Package credential — Sparse Merkle Tree (SMT) for non-revocation proofs.
+//
+// # Tree layout
+//
+// The SMT has depth 256 (matching the 256-bit revocation tag).  Each leaf is
+// keyed by its 256-bit tag; a revoked tag has leaf value 1 (hash of 0x01),
+// and an absent tag has leaf value 0 (hash of 0x00).
+//
+// # Traversal bit order
+//
+// Leaf positions are determined by the tag's bits from LSB to MSB:
+//   - bit 0  (depth 0):  idx[31] & 0x01
+//   - bit 1  (depth 1):  (idx[31] >> 1) & 0x01
+//   - ...
+//   - bit 255 (depth 255): idx[0] & 0x01 after 255 right-shifts
+//
+// shiftRight1 advances to the next bit.  This order is matched exactly by
+// bytesToBitsLSB in the Groth16 circuit (nonrevocation_zk.go).
+//
+// # Non-membership proofs
+//
+// SparseMerkleProof proves that a tag is NOT in the revocation set:
+//   - It starts from the empty-leaf hash at the tag's leaf position.
+//   - It hashes up through sibling nodes to reconstruct the root.
+//   - The verifier checks the reconstructed root equals the published root.
+//
+// Membership proofs (proving a tag IS revoked) are intentionally unsupported:
+// SparseMerkleProof returns an error if the tag is already revoked.
 package credential
 
 import (
@@ -5,15 +33,18 @@ import (
 	"errors"
 )
 
+// smtDepth is the depth of the Sparse Merkle Tree, equal to the bit-width of
+// the 256-bit revocation tag.  Each level corresponds to one bit of the tag.
 const smtDepth = 256
 
-// SparseMerkleProof contains sibling hashes for a sparse Merkle path.
+// SparseMerkleProof holds the sibling hashes along the Merkle path from the
+// leaf at `tag` up to the root.  len(Siblings) is always smtDepth (256).
 type SparseMerkleProof struct {
 	Siblings [][32]byte
 }
 
-// SparseMerkleRoot computes the sparse Merkle root for the revocation list.
-// Leaves are indexed by revocation tags (256-bit), with value=1 for revoked entries.
+// SparseMerkleRoot computes the SMT root for the current revocation list.
+// An empty list returns the default root (all-empty-leaf tree).
 func (rl *RevocationList) SparseMerkleRoot() [32]byte {
 	tags := rl.GetAll()
 	levels, defaults := buildSparseMerkleLevels(tags)

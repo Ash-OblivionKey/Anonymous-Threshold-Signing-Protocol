@@ -1,12 +1,13 @@
 package zkproof
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
-	"umpc/internal/identity/pseudonym"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
+	"tsig/internal/identity/pseudonym"
 )
 
 // ============================================================================
@@ -40,14 +41,9 @@ func GenerateDerivProof(secretKey [32]byte, pid *classical.G1, sessionID []byte)
 		return nil, err
 	}
 
-	// Compare pseudonyms
-	if len(pidBytes) != len(derivedPidBytes) {
+	// Constant-time comparison prevents timing leakage of secret key material.
+	if len(pidBytes) != len(derivedPidBytes) || subtle.ConstantTimeCompare(pidBytes, derivedPidBytes) != 1 {
 		return nil, errors.New("pseudonym mismatch")
-	}
-	for i := range pidBytes {
-		if pidBytes[i] != derivedPidBytes[i] {
-			return nil, errors.New("pseudonym mismatch")
-		}
 	}
 
 	// Compute key commitment K = k_i · G1
@@ -91,7 +87,7 @@ func GenerateDerivProof(secretKey [32]byte, pid *classical.G1, sessionID []byte)
 
 // VerifyDerivProof verifies π_deriv proof
 // Verifies: pid = k · H_sid and K = k · G1 for one k.
-// H_sid is recomputed from sessionID via HashToG1(sessionID, DST_UMPC_PSEUDONYM) — not taken from the prover.
+// H_sid is recomputed from sessionID via HashToG1(sessionID, DST_TSIG_PSEUDONYM) — not taken from the prover.
 func VerifyDerivProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool, error) {
 	if proof == nil || pid == nil {
 		return false, errors.New("proof or pseudonym cannot be nil")
@@ -107,7 +103,7 @@ func VerifyDerivProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool, 
 	}
 
 	// Recompute H_sid from session ID only (must match pseudonym.DerivePseudonym / RFC 9380)
-	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_UMPC_PSEUDONYM))
+	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
 		return false, err
 	}
@@ -136,10 +132,8 @@ func VerifyDerivProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool, 
 	if len(leftKeyBytes) != len(rightKeyBytes) {
 		return false, errors.New("key commitment verification failed: point size mismatch")
 	}
-	for i := range leftKeyBytes {
-		if leftKeyBytes[i] != rightKeyBytes[i] {
-			return false, errors.New("key commitment verification failed: points do not match")
-		}
+	if subtle.ConstantTimeCompare(leftKeyBytes, rightKeyBytes) != 1 {
+		return false, errors.New("key commitment verification failed: points do not match")
 	}
 
 	// Verify pseudonym equation: a_pid + c·pid == r·H_sid
@@ -158,10 +152,8 @@ func VerifyDerivProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool, 
 	if len(leftPidBytes) != len(rightPidBytes) {
 		return false, errors.New("pseudonym verification failed: point size mismatch")
 	}
-	for i := range leftPidBytes {
-		if leftPidBytes[i] != rightPidBytes[i] {
-			return false, errors.New("pseudonym verification failed: points do not match")
-		}
+	if subtle.ConstantTimeCompare(leftPidBytes, rightPidBytes) != 1 {
+		return false, errors.New("pseudonym verification failed: points do not match")
 	}
 
 	return true, nil

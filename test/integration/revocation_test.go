@@ -1,22 +1,18 @@
 package integration_test
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol"
 )
 
 func TestAdmissionRejectsRevokedCredential(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation integration test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
@@ -33,7 +29,7 @@ func TestAdmissionRejectsRevokedCredential(t *testing.T) {
 	}
 	flow.Coordinator.RevocationList.SetEpochSalt(epochSalt)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -114,9 +110,6 @@ func TestAdmissionRejectsRevokedCredential(t *testing.T) {
 
 // TestRevocationListUpdates tests that revocation list updates are handled correctly
 func TestRevocationListUpdates(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation integration test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
@@ -135,7 +128,7 @@ func TestRevocationListUpdates(t *testing.T) {
 	flow.Coordinator.RevocationList.SetEpochSalt(epochSalt)
 
 	// Issue credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -256,9 +249,6 @@ func TestRevocationListUpdates(t *testing.T) {
 
 // TestMultipleRevocationScenarios tests various revocation scenarios
 func TestMultipleRevocationScenarios(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation integration test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
@@ -279,7 +269,7 @@ func TestMultipleRevocationScenarios(t *testing.T) {
 	// Create multiple credentials
 	creds := make([]*credential.Credential, 3)
 	for i := 0; i < 3; i++ {
-		cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
+		cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
 		if err != nil {
 			t.Fatalf("Failed to issue credential %d: %v", i, err)
 		}

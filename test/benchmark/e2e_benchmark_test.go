@@ -5,17 +5,18 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol/coordinator"
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/mpc"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol/coordinator"
+	"tsig/internal/protocol/messages"
 )
 
-// BenchmarkEndToEndFlowClassical benchmarks complete end-to-end flow (Classical)
-// Measures: Credential issuance + Pseudonym derivation + ZK proof generation + Submission
+// BenchmarkEndToEndFlowClassical benchmarks the client-side credential flow (Classical).
+// Measures: Credential issuance + Pseudonym derivation + ZK proof generation (CredProof + DerivProof + UniqueProof).
+// Does NOT include coordinator submission or FROST signing.
+// See BenchmarkProtocolFlowWithParticipants for admission benchmarks.
 func BenchmarkEndToEndFlowClassical(b *testing.B) {
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
@@ -32,7 +33,7 @@ func BenchmarkEndToEndFlowClassical(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		userID[0] = byte(i % 256)
-		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 		if err != nil {
 			b.Fatalf("Failed to issue credential: %v", err)
 		}
@@ -63,7 +64,9 @@ func BenchmarkEndToEndFlowClassical(b *testing.B) {
 	}
 }
 
-// BenchmarkProtocolFlowWithParticipants benchmarks protocol flow with varying participant counts
+// BenchmarkProtocolFlowWithParticipants benchmarks protocol flow with varying participant counts.
+// Each b.N iteration uses a fresh session ID so every admission is a genuine first-time
+// ZK-verified admission rather than the cheap duplicate-pseudonym rejection path.
 func BenchmarkProtocolFlowWithParticipants(b *testing.B) {
 	participantCounts := []int{2, 5, 10, 20, 50, 100}
 
@@ -74,41 +77,35 @@ func BenchmarkProtocolFlowWithParticipants(b *testing.B) {
 				b.Fatalf("Failed to generate issuer key pair: %v", err)
 			}
 
-			flow := coordinator.NewProtocolFlow(issuerKeyPair)
-			sessionID := []byte("benchmark_protocol_flow")
-
-			err = flow.InitializeSession(sessionID, numParticipants, numParticipants*2, string(mpc.MPCFunctionSum))
-			if err != nil {
-				b.Fatalf("Failed to initialize session: %v", err)
-			}
-
+			// Issue credentials once — they are session-independent.
 			credentials := make([]*credential.Credential, numParticipants)
 			secretKeys := make([][32]byte, numParticipants)
-			pseudonyms := make([]*classical.G1, numParticipants)
 
 			for i := 0; i < numParticipants; i++ {
 				userID := []byte(fmt.Sprintf("benchmark_user_%d", i))
 				attributes := []byte("authorized")
 				expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-				cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+				cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 				if err != nil {
 					b.Fatalf("Failed to issue credential: %v", err)
 				}
 				credentials[i] = cred
-
 				copy(secretKeys[i][:], cred.SecretKey[:])
-				_, derivData, err := pseudonym.DerivePseudonym(secretKeys[i], sessionID)
-				if err != nil {
-					b.Fatalf("Failed to derive pseudonym: %v", err)
-				}
-				pseudonyms[i] = derivData.Pseudonym
 			}
 
 			b.ResetTimer()
 			b.ReportAllocs()
 
 			for i := 0; i < b.N; i++ {
+				// Fresh session per iteration: pseudonyms derived from secretKeys[j]+sessionID
+				// are unique, so every admission goes through full ZK verification.
+				sessionID := []byte(fmt.Sprintf("bench_flow_%d_%d", numParticipants, i))
+				flow := coordinator.NewProtocolFlow(issuerKeyPair)
+				if err := flow.InitializeSession(sessionID, numParticipants, numParticipants*2, "sum"); err != nil {
+					b.Fatalf("Failed to initialize session: %v", err)
+				}
+
 				for j := 0; j < numParticipants; j++ {
 					_, derivData, err := pseudonym.DerivePseudonym(secretKeys[j], sessionID)
 					if err != nil {
@@ -150,18 +147,20 @@ func BenchmarkProtocolFlowWithParticipants(b *testing.B) {
 					copy(pidBytesArray[:], pidBytes[:48])
 
 					submission := &messages.PseudonymSubmission{
-						Pseudonym:         currentPseudonym,
-						PseudonymBytes:    pidBytesArray,
-						SessionID:         sessionID,
-						Attributes:        credentials[j].Attributes,
-						ExpiryTime:        credentials[j].ExpiryTime,
-						ZKProof:           zkProofBytes,
-						CryptographicMode: messages.CryptographicModeClassical,
+						Pseudonym:      currentPseudonym,
+						PseudonymBytes: pidBytesArray,
+						SessionID:      sessionID,
+						Attributes:     credentials[j].Attributes,
+						ExpiryTime:     credentials[j].ExpiryTime,
+						ZKProof:        zkProofBytes,
 					}
 
-					_, err = flow.ProcessPseudonymSubmission(submission)
+					resp, err := flow.ProcessPseudonymSubmission(submission)
 					if err != nil {
 						b.Fatalf("Failed to process submission: %v", err)
+					}
+					if resp != nil && !resp.Accepted {
+						b.Fatalf("Admission rejected (participant %d, iter %d): %s", j, i, resp.Reason)
 					}
 				}
 			}

@@ -1,6 +1,8 @@
 //go:build generate_results
 // +build generate_results
 
+// Parses raw benchmark output into CSV summaries for `make results`.
+
 package main
 
 import (
@@ -44,6 +46,7 @@ type ComprehensiveResult struct {
 	SecurityValue          float64
 	Target                 string
 	Variant                string
+	MeanAllocsPerOp        float64 // mean allocs/op from bench lines (0 if N/A)
 }
 
 func main() {
@@ -129,14 +132,21 @@ func main() {
 	fmt.Println()
 	fmt.Println("=== Complete ===")
 	fmt.Printf("CSV files saved to: %s/\n", outputDir)
+	fmt.Printf("  - benchmark_results_full.csv (complete parse, all rows)\n")
 	fmt.Printf("  - performance_metrics.csv\n")
 	fmt.Printf("  - security_properties.csv\n")
 	fmt.Printf("  - scalability_analysis.csv\n")
-	fmt.Printf("Total results: %d (SUCCESS: %d, FAIL: %d, ERROR: %d)\n",
-		len(results),
-		countByStatus(results, "SUCCESS"),
+	fmt.Printf("  - message_sizes.csv\n")
+	synthN := countSyntheticSecurityRows(results)
+	measuredN := len(results) - synthN
+	succTotal := countByStatus(results, "SUCCESS")
+	succMeasured := countSuccessMeasuredBenchmarks(results)
+	fmt.Printf("Total results: %d rows after dedup (%d from go test benchmarks, %d synthetic security summaries)\n",
+		len(results), measuredN, synthN)
+	fmt.Printf("  Status: SUCCESS %d (%d measured benchmarks + %d synthetic), FAIL %d, SKIP %d\n",
+		succTotal, succMeasured, synthN,
 		countByStatus(results, "FAIL"),
-		countByStatus(results, "ERROR"))
+		countByStatus(results, "SKIP"))
 }
 
 func countByStatus(results []ComprehensiveResult, status string) int {
@@ -147,6 +157,28 @@ func countByStatus(results []ComprehensiveResult, status string) int {
 		}
 	}
 	return count
+}
+
+// countSyntheticSecurityRows counts rows injected by the generator (not parsed from raw go test output).
+func countSyntheticSecurityRows(results []ComprehensiveResult) int {
+	n := 0
+	for _, r := range results {
+		if r.SecurityProperty != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// countSuccessMeasuredBenchmarks counts SUCCESS rows that come from actual benchmarks (excludes synthetic security summaries).
+func countSuccessMeasuredBenchmarks(results []ComprehensiveResult) int {
+	n := 0
+	for _, r := range results {
+		if r.Status == "SUCCESS" && r.SecurityProperty == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // processAllBenchmarks processes all benchmark data including failures and errors
@@ -244,6 +276,7 @@ func processAllBenchmarks(inputDir string) ([]ComprehensiveResult, error) {
 			OutlierPercentage:      stat.OutlierPercentage,
 			Participants:           participants,
 			Variant:                variant,
+			MeanAllocsPerOp:        stat.MeanAllocsPerOp,
 		}
 
 		// Add warning to error field if present
@@ -562,9 +595,6 @@ func determineCategory(benchmark string) string {
 		strings.Contains(benchmarkLower, "protocolflow") {
 		return "End-to-End Protocol"
 	}
-	if strings.Contains(benchmarkLower, "mpc") || strings.Contains(benchmarkLower, "secret") {
-		return "MPC Operations"
-	}
 	if strings.Contains(benchmarkLower, "participants") || strings.Contains(benchmarkLower, "scalability") {
 		return "Scalability Analysis"
 	}
@@ -624,6 +654,7 @@ func calculateStatistics(benchmarkName string, times []float64, bytes []int64, a
 	SampleSize             int
 	OpsPerSecond           float64
 	BytesPerOp             int64
+	MeanAllocsPerOp        float64
 	OutlierCount           int
 	OutlierPercentage      float64
 	Warning                string
@@ -659,6 +690,15 @@ func calculateStatistics(benchmarkName string, times []float64, bytes []int64, a
 			sum += b
 		}
 		avgBytes = sum / int64(len(bytes))
+	}
+
+	avgAllocs := 0.0
+	if len(allocs) > 0 {
+		s := 0
+		for _, a := range allocs {
+			s += a
+		}
+		avgAllocs = float64(s) / float64(len(allocs))
 	}
 
 	// Statistical validation
@@ -738,12 +778,12 @@ func calculateStatistics(benchmarkName string, times []float64, bytes []int64, a
 	if !isSizeBenchmark {
 		// Check if measurement is below reliable threshold
 		// For publication: Use informative notes rather than alarming "CRITICAL" warnings
-		// Fast operations (especially PQ) are expected to be sub-millisecond
+		// Fast operations (e.g. relay router microbenches) may be sub-millisecond
 		if meanMs < 0.01 {
 			// Extremely small measurement (< 0.01ms = 10 microseconds)
-			// Note: This is expected for very fast operations (e.g., PQ pseudonym derivation)
+			// Note: expected for very fast pure-Go paths
 			// Timer resolution may limit precision, but the measurement is still valid
-			warning = appendWarning(warning, "NOTE: Measurement < 0.01ms; timer resolution may limit precision (expected for fast PQ operations)")
+			warning = appendWarning(warning, "NOTE: Measurement < 0.01ms; timer resolution may limit precision (expected for very fast operations)")
 		} else if meanMs < 0.05 {
 			// Very small measurement (< 0.05ms = 50 microseconds)
 			// Note: This is expected for fast operations; larger sample sizes improve precision
@@ -779,6 +819,7 @@ func calculateStatistics(benchmarkName string, times []float64, bytes []int64, a
 		SampleSize             int
 		OpsPerSecond           float64
 		BytesPerOp             int64
+		MeanAllocsPerOp        float64
 		OutlierCount           int
 		OutlierPercentage      float64
 		Warning                string
@@ -791,6 +832,7 @@ func calculateStatistics(benchmarkName string, times []float64, bytes []int64, a
 		SampleSize:             sampleSize,
 		OpsPerSecond:           1e9 / mean,
 		BytesPerOp:             avgBytes,
+		MeanAllocsPerOp:        avgAllocs,
 		OutlierCount:           outlierCount,
 		OutlierPercentage:      outlierPct,
 		Warning:                warning,
@@ -845,12 +887,6 @@ func categorizeOperation(benchmark string) string {
 	if strings.Contains(benchmarkLower, "e2e") || strings.Contains(benchmarkLower, "endtoend") {
 		return "End-to-End Flow"
 	}
-	if strings.Contains(benchmarkLower, "mpc") {
-		return "MPC Execution"
-	}
-	if strings.Contains(benchmarkLower, "secret") {
-		return "Secret Sharing"
-	}
 	if strings.Contains(benchmarkLower, "entropy") {
 		return "Unlinkability Entropy"
 	}
@@ -903,7 +939,7 @@ func extractParticipantCount(benchmark string) int {
 		}
 	}
 
-	// Pattern 3: sum_10Participants, average_2Participants, etc. (MPC variants)
+	// Pattern 3: sub-benchmarks like ..._10Participants
 	re3 := regexp.MustCompile(`[_\s](\d+)Participants`)
 	matches3 := re3.FindStringSubmatch(benchmark)
 	if len(matches3) >= 2 {
@@ -928,6 +964,9 @@ func generateSeparatedCSVs(results []ComprehensiveResult, outputDir string) {
 	timestamp := getTimestamp()
 	envInfo := getEnvironmentInfo()
 
+	// One file with every row (SUCCESS / FAIL / SKIP / security synthetic) — no high-level filtering
+	generateFullBenchmarkResultsCSV(results, outputDir, timestamp, envInfo)
+
 	// Generate each CSV file
 	generatePerformanceMetricsCSV(results, outputDir, timestamp, envInfo)
 	generateSecurityPropertiesCSV(results, outputDir, timestamp, envInfo)
@@ -935,86 +974,152 @@ func generateSeparatedCSVs(results []ComprehensiveResult, outputDir string) {
 	generateMessageSizesCSV(results, outputDir, timestamp, envInfo)
 }
 
-// deduplicateResults removes duplicate entries based on composite key (Operation + Mode + Variant + Participants)
-// When duplicates exist, keeps the one with the largest sample size (most reliable)
-// Only deduplicates when ALL key fields match (including Variant and Participants)
-func deduplicateResults(results []ComprehensiveResult) []ComprehensiveResult {
-	// Create composite key: Operation + Mode + Variant + Participants
-	// All fields must match for entries to be considered duplicates
-	type resultKey struct {
-		Operation    string
-		Mode         string
-		Variant      string
-		Participants int
-		Category     string
+// generateFullBenchmarkResultsCSV writes one row per benchmark result with all parsed metrics.
+// Use this for archival or paper appendices; specialized CSVs below are filtered views.
+func generateFullBenchmarkResultsCSV(results []ComprehensiveResult, outputDir string, timestamp string, envInfo map[string]string) {
+	csvFile := filepath.Join(outputDir, "benchmark_results_full.csv")
+	file, err := os.Create(csvFile)
+	if err != nil {
+		fmt.Printf("Error creating benchmark_results_full.csv: %v\n", err)
+		return
 	}
+	defer file.Close()
 
-	// Map to track best result for each key
-	bestResults := make(map[resultKey]ComprehensiveResult)
+	writer := csv.NewWriter(file)
+	defer writer.Flush()
+
+	writeMetadataHeader(writer, "Complete benchmark parse — one row per benchmark (SUCCESS, FAIL, SKIP, security synthetic)", timestamp, envInfo, true)
+	writer.Write([]string{"# Note:", "Rows are not filtered by category; includes MessageSize benches and synthetic security rows. " +
+		"Synthetic security rows (Completeness, Soundness, Unlinkability) carry no timing data — " +
+		"exclude them when counting timed benchmarks (rows where Mean_Time_ms > 0). " +
+		"See also performance_metrics.csv (timing focus), message_sizes.csv (size focus)."})
+
+	writer.Write([]string{
+		"Status",
+		"Benchmark",
+		"Category",
+		"Operation",
+		"Mode",
+		"Variant",
+		"Participants",
+		"Mean_Time_ms",
+		"StdDev_ms",
+		"CI95_Lower_ms",
+		"CI95_Upper_ms",
+		"Throughput_ops_per_sec",
+		"Size_bytes_B_per_op",
+		"Mean_allocs_per_op",
+		"Sample_Size",
+		"Outlier_Count",
+		"Outlier_Percentage",
+		"Security_Property",
+		"Security_Metric",
+		"Security_Value",
+		"Target",
+		"Error_or_warning",
+	})
+
+	rows := append([]ComprehensiveResult(nil), results...)
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Benchmark != rows[j].Benchmark {
+			return rows[i].Benchmark < rows[j].Benchmark
+		}
+		return rows[i].Status < rows[j].Status
+	})
+
+	for _, r := range rows {
+		errMsg := r.Error
+		if r.Status == "SKIP" {
+			errMsg = "skipped"
+		}
+		writer.Write([]string{
+			r.Status,
+			r.Benchmark,
+			r.Category,
+			r.Operation,
+			r.Mode,
+			r.Variant,
+			formatInt(r.Participants),
+			formatFloat(r.MeanTimeMs),
+			formatFloat(r.StdDevMs),
+			formatFloat(r.CI95LowerMs),
+			formatFloat(r.CI95UpperMs),
+			formatFloat(r.ThroughputOps),
+			formatInt64(r.SizeBytes),
+			formatFloat(r.MeanAllocsPerOp),
+			formatInt(r.SampleSize),
+			formatInt(r.OutlierCount),
+			formatFloat(r.OutlierPercentage),
+			r.SecurityProperty,
+			r.SecurityMetric,
+			formatSecurityValue(r.SecurityValue),
+			r.Target,
+			errMsg,
+		})
+	}
+	synth := countSyntheticSecurityRows(rows)
+	fmt.Printf("  Generated: benchmark_results_full.csv (%d rows: %d measured + %d synthetic security)\n",
+		len(rows), len(rows)-synth, synth)
+}
+
+// deduplicateResults collapses duplicate SUCCESS rows that share the same full Benchmark name
+// (e.g. concatenated raw files). Keeps the row with larger SampleSize. FAIL and SKIP rows are always kept.
+func deduplicateResults(results []ComprehensiveResult) []ComprehensiveResult {
+	bestByBenchmark := make(map[string]ComprehensiveResult)
+	var nonSuccess []ComprehensiveResult
 	duplicateCount := 0
 
 	for _, r := range results {
 		if r.Status != "SUCCESS" {
+			nonSuccess = append(nonSuccess, r)
 			continue
 		}
 
-		key := resultKey{
-			Operation:    r.Operation,
-			Mode:         r.Mode,
-			Variant:      r.Variant,
-			Participants: r.Participants,
-			Category:     r.Category,
+		key := r.Benchmark
+		if key == "" {
+			key = r.Operation + "|" + r.Mode + "|" + r.Variant
 		}
-
-		existing, exists := bestResults[key]
+		existing, exists := bestByBenchmark[key]
 		if !exists {
-			// First occurrence of this key
-			bestResults[key] = r
+			bestByBenchmark[key] = r
+			continue
+		}
+		duplicateCount++
+		if r.SampleSize > existing.SampleSize {
+			bestByBenchmark[key] = r
+			fmt.Printf("  WARNING: Deduplicated SUCCESS %s (kept %d samples over %d)\n", key, r.SampleSize, existing.SampleSize)
+		} else if r.SampleSize == existing.SampleSize {
+			fmt.Printf("  WARNING: Deduplicated SUCCESS %s (kept first duplicate)\n", key)
 		} else {
-			// True duplicate found (all key fields match) - keep the one with larger sample size
-			duplicateCount++
-			if r.SampleSize > existing.SampleSize {
-				// New result has more samples, use it
-				bestResults[key] = r
-				fmt.Printf("  WARNING: Deduplicated: %s/%s (kept entry with %d samples, removed %d samples)\n",
-					r.Operation, r.Variant, r.SampleSize, existing.SampleSize)
-			} else if r.SampleSize == existing.SampleSize {
-				// Same sample size - keep existing (first one encountered)
-				fmt.Printf("  WARNING: Deduplicated: %s/%s (kept first entry, removed duplicate: %s)\n",
-					r.Operation, r.Variant, r.Benchmark)
-			} else {
-				// Existing has more samples, keep it
-				fmt.Printf("  WARNING: Deduplicated: %s/%s (kept entry with %d samples, removed %d samples)\n",
-					r.Operation, r.Variant, existing.SampleSize, r.SampleSize)
-			}
+			fmt.Printf("  WARNING: Deduplicated SUCCESS %s (kept %d samples over %d)\n", key, existing.SampleSize, r.SampleSize)
 		}
 	}
 
 	if duplicateCount > 0 {
-		fmt.Printf("  Deduplication complete: removed %d duplicate entries\n", duplicateCount)
+		fmt.Printf("  Deduplication: merged %d duplicate SUCCESS row(s) by Benchmark name\n", duplicateCount)
 	}
 
-	// Convert map back to slice
-	deduplicated := make([]ComprehensiveResult, 0, len(bestResults))
-	for _, r := range bestResults {
-		deduplicated = append(deduplicated, r)
+	out := make([]ComprehensiveResult, 0, len(nonSuccess)+len(bestByBenchmark))
+	out = append(out, nonSuccess...)
+	for _, r := range bestByBenchmark {
+		out = append(out, r)
 	}
-
-	return deduplicated
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Benchmark != out[j].Benchmark {
+			return out[i].Benchmark < out[j].Benchmark
+		}
+		return out[i].Status < out[j].Status
+	})
+	return out
 }
 
 // generatePerformanceMetricsCSV generates CSV with only performance metrics
 func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir string, timestamp string, envInfo map[string]string) {
-	// Filter only results with performance data
-	// Exclude message size benchmarks - they measure size, not performance
+	// SUCCESS rows with wall-clock timing (includes MessageSize sub-benchmarks’ ns/op when reported).
 	var perfResults []ComprehensiveResult
 	for _, r := range results {
 		if r.Status == "SUCCESS" && r.MeanTimeMs > 0 && r.SecurityProperty == "" {
-			// Exclude message size benchmarks - they're not performance metrics
-			benchmarkLower := strings.ToLower(r.Benchmark)
-			if strings.Contains(benchmarkLower, "messagesize") {
-				continue
-			}
+			// Bytes-focused breakdown remains in message_sizes.csv
 			perfResults = append(perfResults, r)
 		}
 	}
@@ -1047,6 +1152,8 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 	// Write metadata header
 	writeMetadataHeader(writer, "Performance metrics for cryptographic operations", timestamp, envInfo, true)
 
+	writer.Write([]string{"# Note_Scope:", "Excludes synthetic security summary rows. MessageSize/* rows are serialization microbenches (often sub-ms means); interpret throughput as serialize ops/sec, not network or protocol round-trip. For object sizes in bytes, use message_sizes.csv."})
+
 	// Write publication quality note - use actual values from metadata
 	benchCount := 1
 	if len(perfResults) > 0 {
@@ -1070,6 +1177,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 
 	// Write column header
 	writer.Write([]string{
+		"Benchmark",
 		"Category",
 		"Operation",
 		"Mode",
@@ -1082,6 +1190,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 		"CI95_Upper_ms",
 		"Throughput_ops_per_sec",
 		"Size_bytes",
+		"Mean_allocs_per_op",
 		"Sample_Size",
 		"Outlier_Count",
 		"Outlier_Percentage",
@@ -1090,6 +1199,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 	// Write data rows
 	for _, r := range perfResults {
 		writer.Write([]string{
+			r.Benchmark,
 			r.Category,
 			r.Operation,
 			r.Mode,
@@ -1102,6 +1212,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 			formatFloat(r.CI95UpperMs),
 			formatFloat(r.ThroughputOps),
 			formatInt64(r.SizeBytes),
+			formatFloat(r.MeanAllocsPerOp),
 			formatInt(r.SampleSize),
 			formatInt(r.OutlierCount),
 			formatFloat(r.OutlierPercentage),
@@ -1212,7 +1323,7 @@ func generateSecurityPropertiesCSV(results []ComprehensiveResult, outputDir stri
 		})
 	}
 
-	fmt.Printf("  Generated: security_properties.csv (%d results)\n", len(securityResults))
+	fmt.Printf("  Generated: security_properties.csv (%d rows; same metrics as synthetic rows in benchmark_results_full.csv — do not double-count)\n", len(securityResults))
 }
 
 // generateScalabilityAnalysisCSV generates CSV for operations with varying participant counts
@@ -1247,10 +1358,13 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 	// Write metadata header
 	writeMetadataHeader(writer, "Scalability analysis with varying participant counts", timestamp, envInfo, true)
 
+	writer.Write([]string{"# Note_Variant:", "When plotting vs Participants, group by Variant (sum / average / product / Memory / ProtocolFlow). Same n can appear for different operations — do not merge without grouping."})
+
 	// Write column header
 	// NOTE: Different variants (sum/average/memory) may have same participant counts
 	// Include Variant column to distinguish them and avoid confusion
 	writer.Write([]string{
+		"Benchmark",
 		"Operation",
 		"Mode",
 		"Variant",
@@ -1262,6 +1376,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 		"CI95_Upper_ms",
 		"Throughput_ops_per_sec",
 		"Size_bytes",
+		"Mean_allocs_per_op",
 		"Sample_Size",
 		"Outlier_Count",
 		"Outlier_Percentage",
@@ -1270,6 +1385,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 	// Write data rows
 	for _, r := range scalabilityResults {
 		writer.Write([]string{
+			r.Benchmark,
 			r.Operation,
 			r.Mode,
 			r.Variant, // Include variant to distinguish sum/average/memory variants
@@ -1281,6 +1397,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 			formatFloat(r.CI95UpperMs),
 			formatFloat(r.ThroughputOps),
 			formatInt64(r.SizeBytes),
+			formatFloat(r.MeanAllocsPerOp),
 			formatInt(r.SampleSize),
 			formatInt(r.OutlierCount),
 			formatFloat(r.OutlierPercentage),
@@ -1288,346 +1405,6 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 	}
 
 	fmt.Printf("  Generated: scalability_analysis.csv (%d results)\n", len(scalabilityResults))
-}
-
-// calculateTTest performs a two-sample t-test using summary statistics (Welch's t-test)
-// Returns: t-statistic, p-value, degrees of freedom
-func calculateTTest(mean1, stddev1 float64, n1 int, mean2, stddev2 float64, n2 int) (tStat, pValue, df float64) {
-	if n1 < 2 || n2 < 2 || stddev1 <= 0 || stddev2 <= 0 {
-		return 0, 1.0, 0 // Cannot compute, return non-significant
-	}
-
-	// Welch's t-test for unequal variances
-	se1 := stddev1 / math.Sqrt(float64(n1))
-	se2 := stddev2 / math.Sqrt(float64(n2))
-	seDiff := math.Sqrt(se1*se1 + se2*se2)
-
-	if seDiff == 0 {
-		return 0, 1.0, 0
-	}
-
-	tStat = (mean1 - mean2) / seDiff
-
-	// Degrees of freedom (Welch-Satterthwaite equation)
-	v1 := se1 * se1
-	v2 := se2 * se2
-	df = (v1 + v2) * (v1 + v2) / (v1*v1/float64(n1-1) + v2*v2/float64(n2-1))
-
-	// Calculate p-value using t-distribution approximation
-	// For large df, use normal approximation; for small df, use t-distribution
-	pValue = calculatePValue(tStat, df)
-
-	return tStat, pValue, df
-}
-
-// calculatePValue calculates two-tailed p-value from t-statistic and degrees of freedom
-// Uses approximation: for large df, normal distribution; for small df, t-distribution
-func calculatePValue(tStat, df float64) float64 {
-	if df <= 0 {
-		return 1.0
-	}
-
-	// Use absolute value for two-tailed test
-	tAbs := math.Abs(tStat)
-
-	// For large df (>30), approximate with normal distribution
-	if df > 30 {
-		// Normal CDF approximation: P(|Z| > t) ≈ 2 * (1 - Φ(t))
-		// Using error function approximation
-		z := tAbs
-		p := 2 * (1 - normalCDF(z))
-		return math.Max(0, math.Min(1, p))
-	}
-
-	// For small df, use t-distribution approximation
-	// Simplified approximation using Student's t-distribution
-	// More accurate would require special functions, but this is reasonable for our use
-	p := 2 * (1 - tDistributionCDF(tAbs, df))
-	return math.Max(0, math.Min(1, p))
-}
-
-// normalCDF approximates the cumulative distribution function of standard normal distribution
-func normalCDF(z float64) float64 {
-	// Abramowitz and Stegun approximation
-	t := 1.0 / (1.0 + 0.2316419*math.Abs(z))
-	d := 0.3989423 * math.Exp(-z*z/2)
-	p := d * t * (0.3193815 + t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274))))
-	if z > 0 {
-		return 1 - p
-	}
-	return p
-}
-
-// tDistributionCDF approximates the cumulative distribution function of t-distribution
-func tDistributionCDF(t, df float64) float64 {
-	// Simplified approximation for t-distribution
-	// For more accuracy, would need incomplete beta function
-	// This approximation works reasonably well for df > 1
-	if df <= 1 {
-		return 0.5 // Degenerate case
-	}
-
-	// Use normal approximation with correction factor
-	z := t / math.Sqrt(1+t*t/df)
-	return normalCDF(z)
-}
-
-// calculateEffectSize calculates Cohen's d (effect size) for two samples
-func calculateEffectSize(mean1, stddev1 float64, n1 int, mean2, stddev2 float64, n2 int) float64 {
-	if n1 < 2 || n2 < 2 {
-		return 0
-	}
-
-	// Pooled standard deviation
-	pooledStd := math.Sqrt(((float64(n1-1))*stddev1*stddev1 + (float64(n2-1))*stddev2*stddev2) / float64(n1+n2-2))
-
-	if pooledStd == 0 {
-		return 0
-	}
-
-	// Cohen's d
-	d := (mean1 - mean2) / pooledStd
-	return d
-}
-
-// interpretSignificance returns significance level interpretation
-func interpretSignificance(pValue float64) string {
-	if pValue < 0.001 {
-		return "p<0.001"
-	} else if pValue < 0.01 {
-		return "p<0.01"
-	} else if pValue < 0.05 {
-		return "p<0.05"
-	} else if pValue < 0.1 {
-		return "p<0.1"
-	}
-	return "p≥0.05"
-}
-
-// calculateFTest performs F-test for variance equality (two-sample)
-// Returns: F-statistic, p-value, and whether variances are equal
-// F = s1^2 / s2^2 (larger variance in numerator)
-func calculateFTest(stddev1 float64, n1 int, stddev2 float64, n2 int) (fStat, pValue float64, equalVariances bool) {
-	if n1 < 2 || n2 < 2 || stddev1 <= 0 || stddev2 <= 0 {
-		return 0, 1.0, true // Cannot compute, assume equal
-	}
-
-	variance1 := stddev1 * stddev1
-	variance2 := stddev2 * stddev2
-
-	// F-statistic: larger variance / smaller variance
-	if variance1 >= variance2 {
-		fStat = variance1 / variance2
-		df1 := float64(n1 - 1)
-		df2 := float64(n2 - 1)
-		pValue = fDistributionPValue(fStat, df1, df2)
-	} else {
-		fStat = variance2 / variance1
-		df1 := float64(n2 - 1)
-		df2 := float64(n1 - 1)
-		pValue = fDistributionPValue(fStat, df1, df2)
-	}
-
-	// Two-tailed test: p-value is doubled
-	pValue = 2 * pValue
-	if pValue > 1.0 {
-		pValue = 1.0
-	}
-
-	// Variances are considered equal if p >= 0.05
-	equalVariances = pValue >= 0.05
-
-	return fStat, pValue, equalVariances
-}
-
-// fDistributionPValue calculates p-value for F-distribution
-// Uses approximation for F-distribution CDF
-func fDistributionPValue(f, df1, df2 float64) float64 {
-	if df1 <= 0 || df2 <= 0 || f <= 0 {
-		return 1.0
-	}
-
-	// For large degrees of freedom, use normal approximation
-	// For small df, use beta distribution approximation
-	// Simplified: use log transformation and normal approximation
-	if df1 > 30 && df2 > 30 {
-		// Log-F approximation: log(F) ~ N(0, 2*(1/df1 + 1/df2))
-		logF := math.Log(f)
-		se := math.Sqrt(2.0 * (1.0/df1 + 1.0/df2))
-		z := logF / se
-		return 1.0 - normalCDF(math.Abs(z))
-	}
-
-	// For smaller df, use beta distribution approximation
-	// F = (df2/df1) * (X/(1-X)) where X ~ Beta(df1/2, df2/2)
-	// Simplified approximation
-	x := (df1 * f) / (df1*f + df2)
-	// Beta CDF approximation using incomplete beta function approximation
-	// This is a simplified version - more accurate would require special functions
-	p := betaCDFApprox(x, df1/2, df2/2)
-	return 1.0 - p
-}
-
-// betaCDFApprox approximates the cumulative distribution function of Beta distribution
-// Simplified approximation using normal approximation for large parameters
-func betaCDFApprox(x, alpha, beta float64) float64 {
-	if x <= 0 {
-		return 0
-	}
-	if x >= 1 {
-		return 1
-	}
-	if alpha <= 0 || beta <= 0 {
-		return 0.5
-	}
-
-	// For large parameters, use normal approximation
-	if alpha > 10 && beta > 10 {
-		mean := alpha / (alpha + beta)
-		variance := (alpha * beta) / ((alpha + beta) * (alpha + beta) * (alpha + beta + 1))
-		z := (x - mean) / math.Sqrt(variance)
-		return normalCDF(z)
-	}
-
-	// Simplified approximation for small parameters
-	// Use linear interpolation between known points
-	// This is a rough approximation - for production, use proper beta CDF
-	return x // Simplified: return x as approximation
-}
-
-// calculateLevenesTest performs Levene's test for variance equality (more robust than F-test)
-// Uses median-based Levene's test (Brown-Forsythe test)
-// Returns: test statistic, p-value, and whether variances are equal
-func calculateLevenesTest(data1 []float64, data2 []float64) (wStat, pValue float64, equalVariances bool) {
-	if len(data1) < 2 || len(data2) < 2 {
-		return 0, 1.0, true
-	}
-
-	// Calculate medians
-	median1 := calculateMedian(data1)
-	median2 := calculateMedian(data2)
-
-	// Calculate absolute deviations from median
-	absDev1 := make([]float64, len(data1))
-	absDev2 := make([]float64, len(data2))
-	for i, v := range data1 {
-		absDev1[i] = math.Abs(v - median1)
-	}
-	for i, v := range data2 {
-		absDev2[i] = math.Abs(v - median2)
-	}
-
-	// Calculate means of absolute deviations
-	mean1 := calculateMean(absDev1)
-	mean2 := calculateMean(absDev2)
-	meanOverall := (mean1*float64(len(data1)) + mean2*float64(len(data2))) / float64(len(data1)+len(data2))
-
-	// Calculate variances of absolute deviations
-	var1 := calculateVariance(absDev1, mean1)
-	var2 := calculateVariance(absDev2, mean2)
-
-	// Levene's W statistic
-	n1 := float64(len(data1))
-	n2 := float64(len(data2))
-	nTotal := n1 + n2
-
-	numerator := nTotal * (n1*(mean1-meanOverall)*(mean1-meanOverall) + n2*(mean2-meanOverall)*(mean2-meanOverall))
-	denominator := (n1-1)*var1 + (n2-1)*var2
-
-	if denominator == 0 {
-		return 0, 1.0, true
-	}
-
-	wStat = numerator / denominator
-
-	// Degrees of freedom: (k-1, N-k) where k=2 groups
-	df1 := 1.0
-	df2 := nTotal - 2.0
-
-	// Use F-distribution to get p-value
-	pValue = fDistributionPValue(wStat, df1, df2)
-	if pValue > 1.0 {
-		pValue = 1.0
-	}
-
-	equalVariances = pValue >= 0.05
-
-	return wStat, pValue, equalVariances
-}
-
-// Helper functions for Levene's test
-func calculateMedian(data []float64) float64 {
-	if len(data) == 0 {
-		return 0
-	}
-	sorted := make([]float64, len(data))
-	copy(sorted, data)
-	sort.Float64s(sorted)
-	n := len(sorted)
-	if n%2 == 0 {
-		return (sorted[n/2-1] + sorted[n/2]) / 2
-	}
-	return sorted[n/2]
-}
-
-func calculateMean(data []float64) float64 {
-	if len(data) == 0 {
-		return 0
-	}
-	sum := 0.0
-	for _, v := range data {
-		sum += v
-	}
-	return sum / float64(len(data))
-}
-
-func calculateVariance(data []float64, mean float64) float64 {
-	if len(data) < 2 {
-		return 0
-	}
-	sumSqDiff := 0.0
-	for _, v := range data {
-		diff := v - mean
-		sumSqDiff += diff * diff
-	}
-	return sumSqDiff / float64(len(data)-1)
-}
-
-// estimateTimerResolution estimates timer resolution based on platform and measurement
-// Returns: estimated resolution in milliseconds and uncertainty estimate
-func estimateTimerResolution(meanTimeMs float64) (resolutionMs, uncertaintyMs float64) {
-	// Platform-specific timer resolution estimates
-	// Windows: typically 0.01-0.05ms (10-50 microseconds)
-	// Linux: typically 0.001-0.01ms (1-10 microseconds)
-	// macOS: typically 0.001-0.01ms (1-10 microseconds)
-
-	var baseResolution float64
-	switch runtime.GOOS {
-	case "windows":
-		baseResolution = 0.015 // ~15 microseconds typical
-	case "linux", "darwin":
-		baseResolution = 0.005 // ~5 microseconds typical
-	default:
-		baseResolution = 0.01 // Conservative default
-	}
-
-	// For very fast operations (< 0.1ms), uncertainty is dominated by timer resolution
-	if meanTimeMs < 0.1 {
-		uncertaintyMs = baseResolution
-		// Uncertainty is at least 10% of measurement for sub-millisecond operations
-		if uncertaintyMs < meanTimeMs*0.1 {
-			uncertaintyMs = meanTimeMs * 0.1
-		}
-	} else {
-		// For slower operations, timer resolution is less significant
-		// Uncertainty is proportional but capped
-		uncertaintyMs = baseResolution
-		if uncertaintyMs > meanTimeMs*0.01 {
-			uncertaintyMs = meanTimeMs * 0.01
-		}
-	}
-
-	return baseResolution, uncertaintyMs
 }
 
 // performDataConsistencyChecks performs comprehensive data consistency validation
@@ -1744,8 +1521,7 @@ func performDataConsistencyChecks(results []ComprehensiveResult, outputDir strin
 		}
 	}
 
-	// 5. Comparison consistency: check that comparison ratios are mathematically correct
-	// This is done in generateComparisonCSV, but we can spot-check here
+	// 5. Overhead ratio sanity (when populated)
 	for _, r := range results {
 		if r.Status == "SUCCESS" && r.OverheadRatio > 0 {
 			// Overhead ratio should be reasonable (between 0.001 and 1000 for most operations)
@@ -1817,8 +1593,8 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 		}
 	}
 
-	// Validate mathematical consistency of ZK proof sizes
-	validateZKProofSizeConsistency(sizeResults)
+	// Validate mathematical consistency of ZK proof sizes; collect overhead per mode.
+	overheadByMode := validateZKProofSizeConsistency(sizeResults)
 
 	// Sort by mode, then by message type
 	sort.Slice(sizeResults, func(i, j int) bool {
@@ -1846,6 +1622,16 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 	writer.Write([]string{"# Size Accounting:", "Sizes include cryptographic objects (signatures, proofs, commitments, pseudonyms, credentials) but exclude transport framing, headers, and protocol overhead."})
 	writer.Write([]string{"# Measurement Method:", "Sizes measured via Go benchmark's B/op metric, representing serialized byte size of cryptographic objects."})
 	writer.Write([]string{"# Literature_Comparison:", "'Signing' entries show signature-only sizes for fair comparison with literature (Classical: 96 bytes PS signature). 'Credential' entries show full credential structures including metadata."})
+	// Write per-mode ZK bundle overhead note so readers understand why Total != sum(parts).
+	for mode, overhead := range overheadByMode {
+		writer.Write([]string{
+			fmt.Sprintf("# ZK_Bundle_Overhead_%s:", mode),
+			fmt.Sprintf("ZK Proof (Total) = sum(π_cred + π_deriv + π_unique) + %d-byte JSON envelope. "+
+				"The envelope is the outer {\"cred_proof\":…,\"deriv_proof\":…,\"unique_proof\":…} map "+
+				"added by SerializeZKProof; SerializeSingleProof omits it. "+
+				"This is not a measurement error — see Notes column on the ZK Proof (Total) row.", overhead),
+		})
+	}
 
 	// Write column header
 	writer.Write([]string{
@@ -1869,7 +1655,16 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 		messageTypeLower := strings.ToLower(messageType)
 
 		if strings.Contains(benchmarkLower, "total") {
-			notes = "Total size (all proofs combined)"
+			rowMode := r.Mode
+			if rowMode == "" {
+				rowMode = determineModeFromBenchmark(r.Benchmark)
+			}
+			if overhead, ok := overheadByMode[rowMode]; ok {
+				componentSum := r.SizeBytes - overhead
+				notes = fmt.Sprintf("ZK bundle (all proofs); component sum = %d B; +%d-byte JSON envelope ({\"cred_proof\":…} wrapper)", componentSum, overhead)
+			} else {
+				notes = "Total size (all proofs combined)"
+			}
 		} else if strings.Contains(benchmarkLower, "submission") {
 			notes = "Complete submission message"
 		} else if strings.Contains(benchmarkLower, "signing") || strings.Contains(messageTypeLower, "signing") {
@@ -1891,8 +1686,13 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 }
 
 // validateZKProofSizeConsistency validates that ZK proof total sizes match sum of individual proofs
-// Expected: Total ≈ sum(π_cred + π_deriv + π_unique) + JSON overhead (typically 100-200 bytes)
-func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) {
+// and returns a map from mode → envelope overhead bytes (total − sum of parts).
+// Expected: Total = sum(π_cred + π_deriv + π_unique) + JSON envelope overhead (~46 bytes).
+// The envelope is the outer {"cred_proof":…,"deriv_proof":…,"unique_proof":…} JSON wrapper added
+// by SerializeZKProof; SerializeSingleProof omits it, so the sum of individual sizes is smaller.
+func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) map[string]int64 {
+	overheadByMode := make(map[string]int64)
+
 	// Group by mode
 	type proofSizes struct {
 		cred   int64
@@ -1952,32 +1752,31 @@ func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) {
 		overhead := ps.total - sum
 		overheadPercent := float64(overhead) / float64(ps.total) * 100
 
-		// Expected overhead: 100-300 bytes for JSON map structure
-		// Allow some tolerance: -50 to +300 bytes
-		if overhead < -50 {
+		overheadByMode[mode] = overhead
+
+		// Expected overhead: the three JSON map keys ("cred_proof":, "deriv_proof":, "unique_proof":)
+		// plus outer braces and separating commas = exactly 46 bytes for a nil NonRevProof.
+		// Allow a small tolerance for future field additions: -10 to +200 bytes.
+		if overhead < -10 {
 			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) < sum of parts (%d) by %d bytes\n",
 				mode, ps.total, sum, -overhead)
-			fmt.Printf("     ERROR: This is mathematically impossible! Check measurement methodology.\n")
-			fmt.Printf("     Expected: Total ≈ sum(individual) + overhead (100-200 bytes)\n")
-			fmt.Printf("     Possible causes:\n")
-			fmt.Printf("       - Individual proofs measured with json.Marshal (includes struct metadata)\n")
-			fmt.Printf("       - Total measured with different serialization (JSON map wrapper)\n")
-			fmt.Printf("       - Different serialization methods causing size mismatch\n")
+			fmt.Printf("     ERROR: Total must be >= sum(individual) because SerializeZKProof wraps\n")
+			fmt.Printf("     individual proof objects in an outer JSON map. Check serialization.\n")
 			fmt.Printf("     ACTION REQUIRED: Review test/benchmark/size_benchmark_test.go measurement methods\n")
-		} else if overhead > 300 {
+		} else if overhead > 200 {
 			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) > sum of parts (%d) by %d bytes (%.1f%%)\n",
 				mode, ps.total, sum, overhead, overheadPercent)
-			fmt.Printf("     Expected overhead: 100-200 bytes for JSON map structure\n")
-			fmt.Printf("     Large overhead may indicate additional fields or different serialization in bundle\n")
-		} else if overhead < 0 {
-			// Small negative overhead (within tolerance) - might be due to JSON compression
-			fmt.Printf("  Size consistency (%s): Total (%d) ≈ sum (%d), overhead: %d bytes (within tolerance)\n",
-				mode, ps.total, sum, overhead)
+			fmt.Printf("     Expected envelope overhead: ~46 bytes (JSON map keys + braces/commas).\n")
+			fmt.Printf("     Large overhead may indicate additional fields (e.g. non_rev_proof) or a\n")
+			fmt.Printf("     serialization method mismatch between individual and bundle measurements.\n")
 		} else {
-			fmt.Printf("  Size consistency (%s): Total (%d) = sum (%d) + overhead (%d bytes, %.1f%%)\n",
+			// Normal case: overhead is the JSON envelope (keys + braces + commas).
+			fmt.Printf("  Size consistency (%s): Total (%d) = sum(%d) + %d-byte JSON envelope (%.1f%% overhead)\n",
 				mode, ps.total, sum, overhead, overheadPercent)
 		}
 	}
+
+	return overheadByMode
 }
 
 // categorizeMessageType extracts message type from benchmark name
@@ -2030,13 +1829,7 @@ func determineModeFromBenchmark(benchmark string) string {
 	return "Both"
 }
 
-// determineVariant extracts variant/scenario information from benchmark names
-// Examples:
-//
-//	BenchmarkMPCExecution/sum_10Participants        -> sum
-//	BenchmarkMPCExecutionPQ/PQ_sum_10Participants   -> PQ_sum
-//	BenchmarkMPCMemoryUsage/Memory_50Participants   -> Memory
-//	BenchmarkProtocolFlowWithParticipants/Participants_10 -> ProtocolFlow
+// determineVariant extracts variant/scenario information from benchmark names.
 func determineVariant(benchmark string, operation string) string {
 	if benchmark == "" {
 		return ""
@@ -2049,7 +1842,7 @@ func determineVariant(benchmark string, operation string) string {
 		if idx := strings.Index(variantPart, "-"); idx > 0 {
 			variantPart = variantPart[:idx]
 		}
-		// For MPC Execution variants like sum_10Participants or PQ_sum_10Participants
+		// Legacy: MPC execution style sub-benchmarks
 		// Extract everything before the participant count (last _\d+Participants pattern)
 		if strings.Contains(strings.ToLower(parts[0]), "mpcexecution") {
 			// Find the last occurrence of _\d+Participants pattern
@@ -2068,7 +1861,7 @@ func determineVariant(benchmark string, operation string) string {
 			}
 			return variantPart
 		}
-		// For MPC Memory variants like Memory_50Participants or PQ_Memory_50Participants
+		// Legacy: MPC memory style sub-benchmarks
 		if strings.Contains(strings.ToLower(parts[0]), "mpcmemory") {
 			// Find the last occurrence of _\d+Participants pattern
 			re := regexp.MustCompile(`_(\d+)Participants`)
@@ -2124,7 +1917,7 @@ func getEnvironmentInfo() map[string]string {
 	cmd := exec.Command("go", "version")
 	if output, err := cmd.Output(); err == nil {
 		version := strings.TrimSpace(string(output))
-		// Extract just version number (e.g., "go1.23.0" from "go version go1.23.0 windows/amd64")
+		// Extract just version number (e.g., "go1.24.0" from "go version go1.24.0 windows/amd64")
 		if parts := strings.Fields(version); len(parts) >= 3 {
 			info["go_version"] = parts[2]
 		} else {
@@ -2233,7 +2026,7 @@ func writeMetadataHeader(writer *csv.Writer, description, timestamp string, envI
 		writer.Write([]string{"# Bench Count:", envInfo["benchcount"]})
 	}
 	if includeMatrix {
-		writer.Write([]string{"# Benchmark Matrix:", "Cred issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-End; Protocol flow; MPC execution/memory; Secret sharing."})
+		writer.Write([]string{"# Benchmark Matrix:", "Credential issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-end identity flow; Admission scaling (protocol flow); Security benchmarks."})
 	}
 	writer.Write([]string{""})
 }

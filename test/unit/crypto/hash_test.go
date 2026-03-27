@@ -3,14 +3,14 @@ package crypto_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
 // TestHashToScalar tests hash-to-scalar function
 func TestHashToScalar(t *testing.T) {
 	input := []byte("test_input_data")
-	dst := []byte(common.DST_UMPC_KDF)
+	dst := []byte(common.DST_TSIG_KDF)
 
 	scalar, err := classical.HashToScalar(input, dst)
 	if err != nil {
@@ -26,8 +26,14 @@ func TestHashToScalar(t *testing.T) {
 		t.Fatalf("Failed to hash to scalar (second call): %v", err)
 	}
 
-	scalarBytes1 := classical.ScalarToBytes(scalar)
-	scalarBytes2 := classical.ScalarToBytes(scalar2)
+	scalarBytes1, err := classical.ScalarToBytes(scalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
+	scalarBytes2, err := classical.ScalarToBytes(scalar2)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	if scalarBytes1 != scalarBytes2 {
 		t.Error("HashToScalar is not deterministic")
 	}
@@ -36,7 +42,7 @@ func TestHashToScalar(t *testing.T) {
 // TestHashToG1 tests hash-to-curve function
 func TestHashToG1(t *testing.T) {
 	input := []byte("test_input_data")
-	dst := []byte(common.DST_UMPC_HASH)
+	dst := []byte(common.DST_TSIG_HASH)
 
 	g1, err := classical.HashToG1(input, dst)
 	if err != nil {

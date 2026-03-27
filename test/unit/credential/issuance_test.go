@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
 )
 
 // TestIssueCredential tests credential issuance
@@ -21,7 +21,7 @@ func TestIssueCredential(t *testing.T) {
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestVerifyCredential(t *testing.T) {
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestCredentialExpiry(t *testing.T) {
 	attributes := []byte("authorized")
 	expiredTime := time.Now().Add(-24 * time.Hour).Unix() // Expired 24 hours ago
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiredTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiredTime, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}

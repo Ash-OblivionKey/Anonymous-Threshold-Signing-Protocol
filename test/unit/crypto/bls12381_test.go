@@ -3,7 +3,7 @@ package crypto_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
+	"tsig/internal/crypto/classical"
 )
 
 // TestBLS12381BasicOperations tests basic BLS12-381 operations
@@ -19,7 +19,10 @@ func TestBLS12381BasicOperations(t *testing.T) {
 	}
 
 	// Test scalar serialization
-	scalarBytes := classical.ScalarToBytes(scalar)
+	scalarBytes, err := classical.ScalarToBytes(scalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	if len(scalarBytes) != 32 {
 		t.Errorf("Expected scalar bytes length 32, got %d", len(scalarBytes))
 	}
@@ -31,7 +34,10 @@ func TestBLS12381BasicOperations(t *testing.T) {
 	}
 
 	// Verify scalar equality
-	scalar2Bytes := classical.ScalarToBytes(scalar2)
+	scalar2Bytes, err := classical.ScalarToBytes(scalar2)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	if scalarBytes != scalar2Bytes {
 		t.Error("Scalar serialization/deserialization failed")
 	}

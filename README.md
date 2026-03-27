@@ -1,407 +1,207 @@
-# UMPC - Unlinkable Multi-Party Computation
+# TSIG — Unlinkable Threshold Signing
 
-**Research prototype — not for production.** This codebase exists to **evaluate and present cryptographic results** (correctness, stated privacy properties, performance of primitives and protocols) suitable for **academic venues** (conferences, journals, theses). It is **not** a product, **not** audited for deployment, and **not** intended for real-world systems without a full security engineering effort.
-
-This repository implements an Unlinkable Multi-Party Computation (UMPC) system: multi-party computation with participant anonymity and unlinkability across sessions via anonymous credentials and zero-knowledge proofs.
-
-**Research focus:** Strong **identity** layer (credentials, pseudonyms, ZK). The **computation** layer uses a **relay-first** design (`ParticipantEngine` + `RelayRouter`) with a documented **semi-honest** threat model. Legacy centralized MPC paths and placeholder engines are **laboratory / comparison only** (see **Security Model and Limitations** and `docs/threat-model-mpc.md`). Claims in papers should match those docs and the tests in `docs/publication-evaluation-plan.md`.
-
-## Step 1: Prerequisites
-
-### Required Software
-
-- **Go 1.24+** - [Download](https://golang.org/dl/)
-  - Verify installation: `go version` (should show go1.24 or later)
-- **Git** - For cloning the repository
-- **Make** - Usually pre-installed on Linux/macOS, available via `choco install make` on Windows
-
-### System Requirements
-
-- **OS:** Linux, macOS, or Windows
-- **RAM:** 
-  - **Minimum:** 8GB (for validation mode with 2-20 participants)
-  - **Recommended:** 16GB+ (for publication-quality benchmarks with 2-50 participants)
-  - **For 100 participants:** 64GB+ recommended
-  - **Note:** Benchmarks test 2, 5, 10, 20, 50, 100 participants. Memory scales as O(n²) where n=participants. For 20 participants: ~4-8GB peak usage. For 50 participants: ~16-32GB. For 100 participants: ~64GB.
-- **Disk:** ~500MB free space for dependencies and results
-- **CPU:** Multi-core recommended (benchmarks use all available cores)
-
-## Step 2: Installation
-
-1. **Clone the repository:**
-   ```bash
-   git clone <repository-url>
-   cd UMPC
-   ```
-
-2. **Download dependencies:**
-   ```bash
-   go mod download
-   ```
-
-3. **Verify dependencies:**
-   ```bash
-   go mod verify
-   ```
-
-4. **Check system readiness:**
-   ```bash
-   make check
-   ```
-   This verifies:
-   - Go version compatibility
-   - All dependencies are available
-   - Test structure is correct
-
-**Build Time Note:** Default build includes ZK-SNARK support (5-15 min first build). For faster builds without ZK-SNARK: `make build-fast` (30-60 seconds). See `docs/benchmark-analysis.md` section 10.9 for details.
-
-## Step 3: Running Experiments
-
-### Recommended Workflow
-
-**For first-time users (validates everything, ~1 hour):**
-```bash
-make all-validate
-```
-This runs with reduced parameters (2s benchtime, 5 runs) to verify all features work correctly. Recommended before running the full 16-hour suite.
-
-**For publication-quality results (~16 hours required):**
-```bash
-make all
-```
-
-**IMPORTANT:** `make all` requires approximately **16 hours** to complete on typical systems. This is necessary for publication-quality statistics (50 runs × 5 seconds per benchmark). 
-
-**Before running `make all`:**
-- Ensure your system can run uninterrupted for ~16 hours
-- Verify sufficient RAM (16GB+ recommended, 64GB+ for 100 participants)
-- Ensure adequate cooling (benchmarks use all CPU cores)
-- Consider running overnight or on a server/workstation
-
-This automatically runs: prerequisites check → tests → benchmarks → CSV generation
-
-**After `make all` completes:**
-1. Verify CSV files were generated:
-   ```bash
-   ls results/*.csv
-   # Should show: performance_metrics.csv, security_properties.csv, 
-   # scalability_analysis.csv, message_sizes.csv
-   ```
-
-2. If CSV files are missing, generate them manually:
-   ```bash
-   make results
-   # Or directly:
-   go run -tags generate_results ./scripts/generate-results
-   ```
-
-### Individual Commands
-
-If you need to run phases separately:
-
-```bash
-make check           # Verify system readiness
-make test            # Run all tests (unit + integration)
-make benchmark       # Run benchmarks only (default: 5s x 50)
-make results         # Generate CSV from existing benchmarks
-make build           # Build CLI binaries (issuer, coordinator, participant)
-make build-fast      # Build without ZK-SNARK support (faster, but non-revocation proofs disabled)
-```
-
-**Note:** `make all` includes all these steps automatically. Use individual commands only if you need to run specific phases separately.
-
-### CLI Tools
-
-After building, three CLI tools are available in `bin/`:
-
-- **`issuer`**: Credential issuer for generating and revoking credentials
-- **`coordinator`**: MPC coordinator for managing sessions and executing MPC protocols
-- **`participant`**: Participant client for joining sessions and submitting inputs
-
-See `examples/` directory for usage examples. These tools are primarily for testing and demonstration; the main focus of this repository is the research implementation and benchmarks.
-
-## Step 4: Results
-
-### Verifying Results
-
-After `make all` completes, verify CSV files were generated:
-
-```bash
-# Check CSV files exist
-ls results/*.csv
-
-# Expected files:
-# - performance_metrics.csv
-# - security_properties.csv
-# - scalability_analysis.csv
-# - message_sizes.csv
-```
-
-### CSV Files (Publication-Ready)
-
-All CSV files are saved to `results/` directory:
-
-- **`performance_metrics.csv`** - Performance measurements (timing, throughput, stddev, CI95)
-- **`security_properties.csv`** - Security metrics (completeness, soundness, unlinkability)
-- **`scalability_analysis.csv`** - Performance with varying participant counts
-- **`message_sizes.csv`** - Cryptographic object sizes
-
-### Raw Data
-
-- **`results/benchmarks/all_benchmarks_raw.txt`** - Raw Go benchmark output
-- **`results/benchmarks/benchmark_metadata.txt`** - Benchmark parameters (BENCHTIME, BENCHCOUNT)
-- **`results/tests/YYYY-MM-DD_HH-MM-SS/`** - Test results with coverage reports
-
-### If CSV Files Are Missing
-
-If `make all` completed but CSV files are missing, generate them manually:
-
-```bash
-# Option 1: Use Makefile target
-make results
-
-# Option 2: Run directly
-go run -tags generate_results ./scripts/generate-results
-```
-
-The CSV generator reads from `results/benchmarks/all_benchmarks_raw.txt` and creates all CSV files in `results/`.
-
-## Reproducing Results
-
-### Exact Parameters
-
-**Publication quality (default):**
-- Benchtime: 5 seconds per benchmark
-- Runs: 50 samples per benchmark
-- Command: `make all` or `make benchmark BENCHTIME=5s BENCHCOUNT=50`
-- **Time: ~16 hours** (required for publication-quality statistics)
-  - Typical systems: 14-16 hours
-  - Fast systems: 12-14 hours
-  - Slower systems: 16-18 hours
-  - **Note:** This is a long-running process. Ensure your system has sufficient resources and can run uninterrupted.
-
-**Validation mode:**
-- Benchtime: 2 seconds per benchmark
-- Runs: 5 samples per benchmark
-- Command: `make all-validate` or `make benchmark BENCHTIME=2s BENCHCOUNT=5`
-- Time: ~1 hour
-
-### Reproducing Exact Results
-
-To reproduce the exact benchmark results published in this repository, follow these steps:
-
-1. **Install prerequisites** (Step 1-2 above):
-   ```bash
-   # Ensure Go 1.24+ is installed
-   go version
-   
-   # Clone and enter repository
-   git clone <repository-url>
-   cd UMPC
-   
-   # Download and verify dependencies
-   go mod download
-   go mod verify
-   
-   # Verify system readiness
-   make check
-   ```
-
-2. **Run publication-quality benchmarks** (~16 hours):
-   ```bash
-   # This will take approximately 16 hours to complete
-   # Ensure your system can run uninterrupted
-   make all
-   ```
-   
-   **What this does:**
-   - Runs all tests (unit + integration)
-   - Executes benchmarks with 5s benchtime, 50 runs per benchmark
-   - Generates CSV results automatically
-   - Total time: ~16 hours (required for statistical validity)
-
-3. **Verify results were generated:**
-   ```bash
-   ls results/*.csv
-   # Should show 4 CSV files:
-   # - performance_metrics.csv
-   # - security_properties.csv
-   # - scalability_analysis.csv
-   # - message_sizes.csv
-   ```
-
-4. **If CSV files are missing** (should not happen, but if needed):
-   ```bash
-   make results
-   ```
-
-5. **Check results:**
-   - All CSV files include metadata headers with exact parameters used
-   - Results are in `results/*.csv`
-   - Raw benchmark data is in `results/benchmarks/all_benchmarks_raw.txt`
-
-**Reproducibility Guarantees:**
-- All dependencies are pinned in `go.mod` and verified in `go.sum`
-- Exact Go version captured in CSV metadata
-- Benchmark parameters (5s benchtime, 50 runs) are fixed
-- RNG seeds are deterministic for MPC benchmarks (see `docs/benchmark-analysis.md` section 10.6)
-- Hardware/OS information captured in CSV metadata for reference
-
-**Expected Results:**
-Results should match within statistical variance (confidence intervals). Exact timing may vary slightly based on CPU speed, but relative performance ratios and statistical significance should be consistent.
-
-## Troubleshooting
-
-### CSV Files Not Generated After `make all`
-
-If `make all` completes but CSV files are missing:
-
-1. **Check if raw benchmark data exists:**
-   ```bash
-   ls results/benchmarks/all_benchmarks_raw.txt
-   ```
-
-2. **Generate CSV files manually:**
-   ```bash
-   make results
-   ```
-
-3. **Verify CSV files were created:**
-   ```bash
-   ls results/*.csv
-   ```
-
-### Benchmarks Taking Too Long
-
-If benchmarks are taking longer than expected:
-
-- **Check participant counts:** Benchmarks with 50-100 participants take significantly longer
-- **Monitor memory usage:** Large participant counts (50-100) require 16-64GB RAM
-- **Use validation mode for testing:** `make all-validate` (~1 hour) to verify everything works
-
-### System Crashes During Benchmarks
-
-If your system crashes or becomes unresponsive:
-
-1. **Reduce participant counts:** Edit `test/benchmark/*.go` to remove 50 and 100 from participant arrays
-2. **Use safe mode:** `make all-safe` (limits CPU usage)
-3. **Run in batches:** Run benchmarks separately for different participant counts
-
-## Project Structure
-
-```
-UMPC/
-├── cmd/              # CLI tools
-│   ├── issuer/       # Credential issuer (issue, revoke credentials)
-│   ├── coordinator/  # MPC coordinator (session management, MPC execution)
-│   └── participant/ # Participant client (join sessions, submit inputs)
-├── internal/         # Core implementation
-│   ├── core/crypto/  # Cryptographic primitives (BLS12-381)
-│   ├── identity/     # Credentials, pseudonyms, ZK proofs
-│   └── protocol/      # MPC protocol and coordinator
-├── test/             # Tests and benchmarks
-│   ├── unit/         # Unit tests
-│   ├── integration/  # Integration tests
-│   └── benchmark/    # Performance benchmarks
-├── scripts/          # Build-tagged tools: check-prereqs, run-tests, run-benchmarks, generate-results (see scripts/README.md)
-├── examples/        # Example usage scripts
-├── docs/             # Documentation
-└── results/          # Generated results (CSV files, created at runtime)
-```
-
-## Documentation
-
-**Start here:** [`docs/README.md`](docs/README.md) — map of every doc (what to read for which task) and naming conventions.
-
-- **Architecture:** [`docs/architecture.md`](docs/architecture.md) - Security model, threat model, implementation details
-- **Benchmark Analysis:** [`docs/benchmark-analysis.md`](docs/benchmark-analysis.md) - Comprehensive performance analysis, methodology, and benchmark results
-- **Publication / evaluation checklist:** [`docs/publication-evaluation-plan.md`](docs/publication-evaluation-plan.md) - Privacy, performance, correctness, reproducibility (commands mapped to this repo)
-
-## Dependencies
-
-- `github.com/cloudflare/circl` v1.3.9 - BLS12-381 operations
-- `github.com/consensys/gnark` v0.14.0 - Groth16 ZK-SNARK proofs
-- `github.com/consensys/gnark-crypto` v0.19.2 - Cryptographic primitives (pairings, hash-to-curve)
-- `golang.org/x/crypto` v0.41.0 - Standard crypto primitives
-
-## Security Model and Limitations
-
-### Critical Security Limitations
-
-1. **Two MPC paths:**  
-   - **Relay + `ParticipantEngine` (recommended story):** `RelayRouter` does not run MPC math; sum/average/product use additive shares / Beaver triples on participants. Input privacy vs a **semi-honest coordinator** is documented in `docs/threat-model-mpc.md` (not the same as production-grade malicious security).  
-   - **Legacy centralized `ProtocolFlow` + `SecureMPCEngine`:** Still present for research; **max/min in standard mode** reconstructs per-participant secrets on the coordinator; **PlaceholderMPCEngine** (`UMPC_ALLOW_INSECURE_MPC=1`) reconstructs everything — **never use for private inputs.**
-
-2. **TLS/HTTPS (optional):** The HTTP transport supports **optional TLS** (`docs/phases-0-and-1.md` §1.3). It is **not** enabled by default (lab setups often use HTTP). For any real network, **enable TLS**. Note: HTTPS terminates at the coordinator; it does **not** hide relay payloads from the coordinator process (see threat model §5.6). End-to-end encryption to participants is **not** implemented.
-
-3. **No Rate Limiting**: The coordinator HTTP server does not implement rate limiting (`docs/threat-model-mpc.md` §5.7).
-
-4. **Malicious adversaries**: The relay protocols are **semi-honest** unless otherwise stated; full malicious security is future work (`docs/phase5-future-work.md`).
-
-### Security Guarantees
-
-- **Unlinkability**: Participants cannot be linked across sessions (identity layer; see `docs/architecture.md`)
-- **Credential Privacy**: ZK proofs do not reveal credential secrets
-- **Cryptographic Correctness**: Primitives implemented as specified for the stated models
-- **MPC input privacy**: **Depends on mode** — relay model guarantees are spelled out in `docs/threat-model-mpc.md`; legacy centralized paths do **not** broadly guarantee input privacy
-
-### Production deployment (out of scope for this project)
-
-**This repository targets research results, not production.** The authors do **not** claim deployment readiness. If you reuse code outside a lab, you need a full security engineering process (audit, hardening, operations) — **not** covered here.
-
-**Minimum awareness** for any experimental deployment: (1) prefer the **relay** path and read `docs/threat-model-mpc.md`; avoid Placeholder/insecure flags. (2) **TLS** for real networks (`docs/phases-0-and-1.md` §1.3). (3) Rate limiting, monitoring, and key management are **not** implemented. (4) Malicious security and E2E relay encryption remain **research** topics (`docs/phase5-future-work.md`).
-
-## Future Work
-
-- **Post-Quantum Security**: The current implementation uses classical BLS12-381 with Pointcheval-Sanders signatures. Future versions will explore lattice-based credential schemes (e.g., ML-DSA / FIPS 204), post-quantum NIZK constructions, and PQ-safe pseudonym derivation to provide long-term security against quantum adversaries.
-- **Standardized PQ NIZK**: Integration of NIST-standardized post-quantum non-interactive zero-knowledge constructions as they mature.
-
-## Quick Reference
-
-### Complete Workflow (Step-by-Step)
-
-1. **Install and verify:**
-   ```bash
-   go mod download
-   go mod verify
-   make check
-   ```
-
-2. **Run full experiment:**
-   ```bash
-   make all  # Takes ~16 hours, generates publication-quality results
-   # IMPORTANT: This requires ~16 hours. Ensure your system can run uninterrupted.
-   ```
-
-3. **Verify results:**
-   ```bash
-   ls results/*.csv  # Should show 4 CSV files
-   ```
-
-4. **If CSV files missing:**
-   ```bash
-   make results  # Generate CSV files from raw benchmarks
-   ```
-
-### Expected Output Files
-
-After `make all` completes, you should have:
-
-```
-results/
-├── benchmarks/
-│   ├── all_benchmarks_raw.txt      # Raw benchmark output
-│   └── benchmark_metadata.txt       # Parameters used (5s, 50 runs)
-├── performance_metrics.csv         # Main performance data
-├── security_properties.csv          # Security metrics
-├── scalability_analysis.csv        # Participant count scaling
-└── message_sizes.csv                # Cryptographic object sizes
-```
-
-## Disclaimer
-
-**WARNING**: This is experimental research code. It has NOT been security audited and is NOT suitable for production use. Use at your own risk.
+**Research prototype, not production software.** **TSIG** is **unlinkable admission** (Pointcheval–Sanders credentials, BLS12-381 pseudonyms, pairing-based ZK) plus **FROST threshold signing** (RFC 9591). The coordinator admits signers by verified pseudonyms. Normative scope and **implementation completion criteria** (§12): **`docs/architecture.md`**. Post-quantum modes are **not** implemented.
 
 ---
 
-**Last Updated:** 2026-03-20
+## Prerequisites (Linux)
+
+These instructions assume **64-bit Linux** (e.g. **Ubuntu 22.04 or 24.04 LTS**). Use **bash**; run everything from a normal user with **`sudo`** only where shown.
+
+**Roughly:** 8 GB RAM is enough for tests and lighter benches; large participant counts in benchmarks need more memory and time.
+
+### 1. Base packages (Ubuntu / Debian)
+
+```bash
+sudo apt update
+sudo apt install -y git make build-essential
+```
+
+### 2. Go 1.24 or newer
+
+The default **`golang-go`** package in older Ubuntu releases may be **below 1.24**. Use one of the following.
+
+**Snap (simple):**
+
+```bash
+sudo snap install go --classic
+go version
+```
+
+**Official archive** (replace the filename with a current **linux-amd64** build from [go.dev/dl](https://go.dev/dl/), version **1.24+**):
+
+```bash
+cd ~
+wget https://go.dev/dl/go1.26.1.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf go1.26.1.linux-amd64.tar.gz
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
+source ~/.bashrc
+go version
+```
+
+### 3. Clone and dependencies
+
+```bash
+git clone <URL>
+cd <repo-directory>
+go mod download
+```
+
+Optional: `make deps` — same as `go mod download` and `go mod tidy`.
+
+---
+
+## Workflow — ordered steps
+
+Work from the **repository root** (the directory that contains `go.mod`).
+
+| Command | Purpose |
+|--------|---------|
+| **`make test`** | Run the full test suite (do this before benchmarks). |
+| **`make build`** | Build **`bin/signer`**, **`bin/coordinator`**, **`bin/issuer`**. |
+| **`make all-validate`** | Full tests + validation benchmarks + CSVs (~1 hour). |
+
+### 1. Optional: prerequisites check
+
+```bash
+make check
+```
+
+Prints only to stdout (no `results/` files). Skip if you already verified Go and layout.
+
+### 2. Run tests (before benchmarks)
+
+All **`make test`** output goes to stdout (no `results/`). **Tests should pass** before you trust benchmark numbers. The suite runs **all** cryptographic checks, including **Groth16** for \(\pi_{\text{nonrev}}\) — **nothing is skipped** via environment variables.
+
+| Command | Meaning |
+|--------|---------|
+| **`make test`** | Unit + integration; full crypto (including Groth16 \(\pi_{\text{nonrev}}\)) |
+| **`make test-full`** | Same as **`make test`** |
+| **`make test-coverage`** | Coverage for **`./test/...`** (same scope as **`make test`**) |
+
+```bash
+make test
+```
+
+**Without Make:**
+
+```bash
+go run -tags run_tests ./scripts/run-tests
+```
+
+Or: `go test ./test/...` (optionally `-v`, `-timeout`, etc.).
+
+**Groth16 (\(\pi_{\text{nonrev}}\)):** The first run may **compile + set up** proving keys under **`~/.cache/tsig/groth16_nonrevocation/`** — on slow disks (e.g. WSL with the repo on **`/mnt/c/...`**) this can take a **long** time; do not interrupt. If a run **hangs** after you killed an earlier test, run `rm -rf ~/.cache/tsig/groth16_nonrevocation` and retry. **`make test`** runs **`go test -p 1`** by default (one package at a time). On a large machine, **`TSIG_GO_TEST_P=8 make test`** runs more packages in parallel.
+
+**`make test` shows `Terminated` right away:** Some **IDE terminals** (e.g. Cursor) send **SIGTERM** to the test process. Run the same suite in **Windows Terminal → Ubuntu (WSL)** or a normal Linux console, or use **`make test-plain`** (plain `go test`, no banner script).
+
+**`Terminated` at `TestNonRevProofClassical`:** That test starts **Groth16** compile + trusted setup (very **high RAM**). **WSL** may default to **~50% of host RAM**; if the **OOM killer** stops `go test`, you may see **`Terminated`**. On **Windows**, create or edit **`%UserProfile%\.wslconfig`** and set e.g. **`[wsl2]`** / **`memory=8GB`**, then **`wsl --shutdown`** and reopen Ubuntu. You should also see **`tsig:`** lines on stderr while setup runs; if there is **no** log and instant **Terminated**, raise WSL memory or run tests on native Linux / clone the repo under **`~/`** (not **`/mnt/c/`**).
+
+### 3. Build binaries
+
+```bash
+make build
+```
+
+This is the standard way to compile the three binaries. It writes **`bin/signer`**, **`bin/coordinator`**, and **`bin/issuer`**.
+
+Faster build without ZK-SNARK (non-revocation proofs disabled):
+
+```bash
+make build-fast
+```
+
+### 4. Benchmarks and CSVs
+
+Benchmarks write **`results/benchmarks/all_benchmarks_raw.txt`**. **`make results`** reads that file and writes the CSVs under **`results/`**. This is **not** the same as **`make publication-capture`** (see [Output](#output)).
+
+| Command | Meaning |
+|--------|---------|
+| **`make all-validate`** | **Full** tests + validation benchmarks + CSVs (~1 hour) — usual “run it properly” path |
+| **`make all-fast`** | **Fast** tests + fast benchmarks — quick sanity, noisy timings |
+| **`make all`** | **Full** tests + long / publication-style benchmarks (many hours) |
+
+```bash
+make all-validate
+```
+
+Benchmarks only (after tests already passed):
+
+```bash
+make benchmark && make results
+```
+
+(`make benchmark` defaults to 5s × 50 runs; override with e.g. `make benchmark BENCHTIME=2s BENCHCOUNT=5`.)
+
+**Without Make** (after `all_benchmarks_raw.txt` exists):
+
+```bash
+go run -tags generate_results ./scripts/generate-results
+```
+
+### 5. List Make targets
+
+```bash
+make help
+```
+
+---
+
+## Output
+
+- **`results/benchmarks/all_benchmarks_raw.txt`** — raw benchmark output from **`make benchmark`** (or **`make all-validate`** / **`make all`**). Input to CSV generation.
+- **`make results`** — reads that file and writes the **five** CSVs into `results/` (see table below).
+
+**`make publication-capture`** (optional, separate): writes a **checklist-style** `publication_matrix.csv` and step logs under **`results/<timestamp>/`**. Use it only if you want that appendix-style capture; it does **not** replace **`make benchmark`** + **`make results`** for the main performance/size tables.
+
+### Cryptographic / benchmark CSVs (five files)
+
+All are produced by **`go run -tags generate_results ./scripts/generate-results`** (`make results`). They split one raw bench run into views that are easier to plot or paste into a paper.
+
+| File | What it contains |
+|------|------------------|
+| **`benchmark_results_full.csv`** | **Complete** parse: one row per raw `go test -bench` line (SUCCESS, FAIL, SKIP), **plus** a few **synthetic** security-summary rows (same metrics as `security_properties.csv`). Use when you need nothing omitted; other CSVs are filtered views. |
+| **`performance_metrics.csv`** | **Time and throughput** for measured benchmarks with timing data (excludes synthetic security rows). MessageSize sub-benchmarks are **serialization microbenches** (often sub-ms). **`message_sizes.csv`** holds **serialized sizes (bytes)**. |
+| **`scalability_analysis.csv`** | Same style of timing stats, but **only benchmarks with a participant count** (e.g. admission scaling). When plotting vs *n*, **group by `Variant`** so different scenarios are not merged. |
+| **`message_sizes.csv`** | **Serialized sizes (bytes)** from `BenchmarkMessageSizes` / message-size sub-benchmarks: credentials, proofs, submissions, etc. Not wall-clock performance. |
+| **`security_properties.csv`** | **Empirical security-style metrics** (soundness / completeness / unlinkability summaries). **Do not double-count** with the synthetic rows in `benchmark_results_full.csv` — pick one table. Includes notes in-file; interpret as **bounded empirical checks**, not a formal proof. |
+
+**Minimum for many papers:** **`performance_metrics.csv`** + **`message_sizes.csv`**. Add **`scalability_analysis.csv`** if you discuss *n* participants; add **`security_properties.csv`** if you cite those empirical bounds (or rely on the matching rows in the full CSV instead).
+
+**`Sample_Size` column:** values come from the benchmark stats pipeline (iterations and repeats as reported by `go test -bench` / the generator), not a single literal “N runs of the whole suite.” Use them as relative confidence indicators alongside CI columns when present.
+
+---
+
+## Reproducibility
+
+When you report numbers or “works on my machine,” record:
+
+1. **OS** — e.g. **Ubuntu 24.04 LTS, x86_64** (this README targets Linux).  
+2. **`git rev-parse HEAD`** — commit hash.  
+3. **`go version`** — toolchain (1.24+).  
+4. **Command** — e.g. **`make all-validate`** for benchmarks + CSVs; use **`make publication-capture`** only if you need the separate appendix checklist.  
+5. **Artifacts** — under `results/` (see `.gitignore` if you need to commit specific logs).
+
+---
+
+## Documentation (`docs/`)
+
+| | |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | TSIG design, security model, **§10.3** distributed FROST + trusted dealer, completion criteria (§12) |
+| [`docs/project-working.md`](docs/project-working.md) | How the code is wired (incl. TLS, `/frost/*`, `participate`) |
+| [`docs/distributed-frost-plan.md`](docs/distributed-frost-plan.md) | Rollout plan and **status** (phases 1–9 implemented) |
+| [`docs/research-roadmap-and-benchmarks.md`](docs/research-roadmap-and-benchmarks.md) | Research direction, paper vs benchmarks, evaluation notes |
+
+---
+
+## Security
+
+Read **`docs/architecture.md`** (especially privacy scope and §12 completion criteria). This is **research** code, not production.
+
+---
+
+## Disclaimer
+
+Experimental research code; not audited for deployment. Use at your own risk.

@@ -5,13 +5,14 @@ package zkproof
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
+	"tsig/internal/identity/credential"
 )
 
 // ============================================================================
@@ -49,17 +50,18 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 		return nil, errors.New("issuer public key is missing")
 	}
 
-	// KeyCommitment must be K = k·G for the stored secret. Plain JSON marshal/unmarshal
-	// does not preserve *bls12381.G1 reliably, so always derive from SecretKey before
-	// recomputing the credential message (avoids "credential message hash mismatch").
+	// Derive K = k·G from SecretKey locally — do NOT write back to cred so that
+	// GenerateCredProof has no side effects on the caller's credential struct.
+	// JSON/file-loaded credentials may have a stale or nil KeyCommitment; we
+	// recompute it here without touching the original.
 	secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
 	if err != nil {
 		return nil, fmt.Errorf("invalid credential secret key: %w", err)
 	}
-	cred.KeyCommitment = classical.ScalarMult(secretScalar, classical.G1Generator())
+	keyCommitment := classical.ScalarMult(secretScalar, classical.G1Generator())
 
-	// Recompute and validate message hash
-	keyCommitmentBytes, err := classical.G1ToBytes(cred.KeyCommitment)
+	// Recompute and validate message hash into a local variable.
+	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize key commitment: %w", err)
 	}
@@ -70,20 +72,22 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 	if err != nil {
 		return nil, fmt.Errorf("failed to build credential message input: %w", err)
 	}
-	expectedMessage, err := classical.HashToScalar(messageInput, []byte(common.DST_UMPC_CRED))
+	expectedMessage, err := classical.HashToScalar(messageInput, []byte(common.DST_TSIG_CRED))
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute credential message: %w", err)
 	}
-	expectedMessageBytes := classical.ScalarToBytes(expectedMessage)
+	expectedMessageBytes, err := classical.ScalarToBytes(expectedMessage)
+	if err != nil {
+		return nil, fmt.Errorf("credential message scalar serialization: %w", err)
+	}
 	if cred.MessageHash != [32]byte{} {
 		if cred.MessageHash != expectedMessageBytes {
 			return nil, errors.New("credential message hash mismatch")
 		}
-	} else {
-		cred.MessageHash = expectedMessageBytes
 	}
+	messageHash := expectedMessageBytes
 
-	messageScalar, err := classical.ScalarFromBytes(cred.MessageHash[:])
+	messageScalar, err := classical.ScalarFromBytes(messageHash[:])
 	if err != nil {
 		return nil, fmt.Errorf("invalid credential message hash: %w", err)
 	}
@@ -108,7 +112,7 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 	// Step 3: Challenge
 	challenge, err := generateCredChallenge(
 		pid, randomizedSig, commitmentGT,
-		cred.KeyCommitment, cred.MessageHash, sessionID,
+		keyCommitment, messageHash, sessionID,
 		cred.ExpiryTime, cred.Attributes,
 	)
 	if err != nil {
@@ -122,10 +126,10 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 	s.Add(u, cm)
 
 	return &Proof{
-		KeyCommitment:        cred.KeyCommitment,
+		KeyCommitment:        keyCommitment,
 		CommitmentGT:         commitmentGT,
 		Response1:            s,
-		MessageHash:          cred.MessageHash,
+		MessageHash:          messageHash,
 		CredentialExpiry:     cred.ExpiryTime,
 		CredentialAttributes: cred.Attributes,
 		RandomizedSig: &PSSignatureProof{
@@ -189,11 +193,14 @@ func VerifyCredProof(proof *Proof, pid *classical.G1, issuerKP *classical.PSKeyP
 	if err != nil {
 		return false, err
 	}
-	expectedMessage, err := classical.HashToScalar(messageInput, []byte(common.DST_UMPC_CRED))
+	expectedMessage, err := classical.HashToScalar(messageInput, []byte(common.DST_TSIG_CRED))
 	if err != nil {
 		return false, err
 	}
-	expectedMessageBytes := classical.ScalarToBytes(expectedMessage)
+	expectedMessageBytes, err := classical.ScalarToBytes(expectedMessage)
+	if err != nil {
+		return false, fmt.Errorf("credential message scalar serialization: %w", err)
+	}
 	if proof.MessageHash != expectedMessageBytes {
 		return false, errors.New("credential message hash mismatch")
 	}
@@ -248,17 +255,28 @@ func VerifyCredProof(proof *Proof, pid *classical.G1, issuerKP *classical.PSKeyP
 	if err1 != nil || err2 != nil || len(lhsBytes) != len(rhsBytes) {
 		return false, errors.New("GT element serialization failed")
 	}
-	for i := range lhsBytes {
-		if lhsBytes[i] != rhsBytes[i] {
-			return false, errors.New("PS proof of knowledge verification failed: e(sigma1', s*Y) != A * V^c")
-		}
+	// Constant-time comparison prevents timing side-channels on the GT equality
+	// check (Schnorr-in-GT final step).
+	if subtle.ConstantTimeCompare(lhsBytes, rhsBytes) != 1 {
+		return false, errors.New("PS proof of knowledge verification failed: e(sigma1', s*Y) != A * V^c")
 	}
 
 	return true, nil
 }
 
 // generateCredChallenge computes the Fiat-Shamir challenge for pi_cred.
-// c = HashToScalar(pid || sigma1' || sigma2' || A || K || expiry(8) || len(attrs)||attrs || messageHash || sessionID, DST_CHALLENGE_CRED)
+//
+// Encoding (all fields in order):
+//
+//	pid (48 B) || sigma1' (48 B) || sigma2' (48 B) || A (GT, 576 B)
+//	|| K (48 B) || expiry (8 B) || len(attrs) (4 B) || attrs
+//	|| messageHash (32 B) || len(sessionID) (4 B) || sessionID
+//
+// The session ID is encoded with a 4-byte big-endian length prefix via
+// appendSessionIDCanonical, matching the encoding used in
+// GenerateChallengeWithKeyCommitment (σ-protocol helpers for π_deriv /
+// π_unique).  This ensures a consistent canonical encoding across all three
+// proof types and prevents length-extension ambiguity.
 func generateCredChallenge(
 	pid *classical.G1,
 	sig *classical.PSSignature,
@@ -290,7 +308,7 @@ func generateCredChallenge(
 		return nil, errors.New("failed to serialize key commitment")
 	}
 
-	input := make([]byte, 0, len(pidBytes)+len(sig1Bytes)+len(sig2Bytes)+len(gtBytes)+len(kcBytes)+8+4+len(attributes)+32+len(sessionID))
+	input := make([]byte, 0, len(pidBytes)+len(sig1Bytes)+len(sig2Bytes)+len(gtBytes)+len(kcBytes)+8+4+len(attributes)+32+4+len(sessionID))
 	input = append(input, pidBytes...)
 	input = append(input, sig1Bytes...)
 	input = append(input, sig2Bytes...)
@@ -298,7 +316,13 @@ func generateCredChallenge(
 	input = append(input, kcBytes...)
 	input = appendCredChallengeCredentialBinding(input, expiryTime, attributes)
 	input = append(input, messageHash[:]...)
-	input = append(input, sessionID...)
+	// Use the canonical length-prefixed encoding for sessionID, consistent with
+	// appendSessionIDCanonical used by GenerateChallengeWithKeyCommitment.
+	var err2 error
+	input, err2 = appendSessionIDCanonical(input, sessionID)
+	if err2 != nil {
+		return nil, fmt.Errorf("failed to encode session ID: %w", err2)
+	}
 
 	return classical.HashToScalar(input, []byte(common.DST_CHALLENGE_CRED))
 }

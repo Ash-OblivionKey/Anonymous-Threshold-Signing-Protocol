@@ -3,8 +3,8 @@ package pseudonym_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/pseudonym"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/pseudonym"
 )
 
 // TestDerivePseudonym tests pseudonym derivation
@@ -16,7 +16,10 @@ func TestDerivePseudonym(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")
@@ -53,7 +56,10 @@ func TestPseudonymDeterminism(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")
@@ -88,7 +94,10 @@ func TestPseudonymUnlinkability(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID1 := []byte("test_session_1")
@@ -120,7 +129,10 @@ func TestPseudonymValidation(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")
@@ -157,7 +169,10 @@ func TestPseudonymFromBytes(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")

@@ -3,7 +3,7 @@ package crypto_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
+	"tsig/internal/crypto/classical"
 )
 
 // TestPRF tests the pseudorandom function (HMAC-SHA256)

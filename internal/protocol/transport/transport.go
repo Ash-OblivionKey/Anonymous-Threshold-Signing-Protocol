@@ -1,10 +1,10 @@
-// Package transport provides the network transport layer for the UMPC protocol,
+// Package transport provides the network transport layer for TSIG,
 // implementing HTTP-based message delivery and routing.
 //
 // TLS: Optional HTTPS for the coordinator server ([Transport.SetServerTLS] before
 // [Transport.StartServer]) and TLS client config for participants ([Transport.ConfigureClientTLS],
-// [Transport.ConfigureClientTLSFromEnv]). Environment variables: UMPC_TLS_CERT_FILE,
-// UMPC_TLS_KEY_FILE (server); UMPC_TLS_CA_FILE, UMPC_TLS_INSECURE_SKIP_VERIFY (client).
+// [Transport.ConfigureClientTLSFromEnv]). Environment variables: TSIG_TLS_CERT_FILE,
+// TSIG_TLS_KEY_FILE (server); TSIG_TLS_CA_FILE, TSIG_TLS_INSECURE_SKIP_VERIFY (client).
 // Without TLS, traffic is plaintext (research / lab only).
 //
 // RATE LIMITING NOTE: This transport layer does NOT implement rate limiting.
@@ -23,13 +23,13 @@ import (
 	"sync"
 	"time"
 
-	"umpc/internal/protocol/messages"
+	"tsig/internal/protocol/messages"
 )
 
 const (
 	// MaxRequestSize is the maximum size (in bytes) for HTTP request bodies
 	// This limit prevents resource exhaustion from large requests
-	// Set to 50MB to allow for large ZK proofs and MPC shares
+	// Set to 50MB to allow for large ZK proofs and payloads
 	MaxRequestSize = 50 * 1024 * 1024
 
 	// MaxResponseSize is the maximum size (in bytes) for HTTP response bodies
@@ -53,6 +53,12 @@ type Transport struct {
 	mu      sync.RWMutex
 	running bool
 	port    int
+
+	// httpExtra holds additional routes registered via RegisterHTTPHandler (before StartServer).
+	httpExtra []struct {
+		pattern string
+		handler http.HandlerFunc
+	}
 }
 
 // MessageHandler is a function that handles incoming messages
@@ -94,7 +100,7 @@ func (t *Transport) ConfigureClientTLS(caFile string, insecureSkipVerify bool) e
 	return nil
 }
 
-// ConfigureClientTLSFromEnv applies UMPC_TLS_CA_FILE and UMPC_TLS_INSECURE_SKIP_VERIFY.
+// ConfigureClientTLSFromEnv applies TSIG_TLS_CA_FILE and TSIG_TLS_INSECURE_SKIP_VERIFY.
 func (t *Transport) ConfigureClientTLSFromEnv() error {
 	ca, insecure := ClientTLSOptionsFromEnv()
 	return t.ConfigureClientTLS(ca, insecure)
@@ -105,6 +111,19 @@ func (t *Transport) RegisterHandler(msgType messages.MessageType, handler Messag
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.handlers[msgType] = handler
+}
+
+// RegisterHTTPHandler registers an extra HTTP route. Call before StartServer.
+func (t *Transport) RegisterHTTPHandler(pattern string, h http.HandlerFunc) {
+	if pattern == "" || h == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.httpExtra = append(t.httpExtra, struct {
+		pattern string
+		handler http.HandlerFunc
+	}{pattern, h})
 }
 
 // StartServer starts the HTTP server on the specified port
@@ -119,6 +138,12 @@ func (t *Transport) StartServer(port int) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/message", t.handleMessage)
 	mux.HandleFunc("/health", t.handleHealth)
+	t.mu.RLock()
+	extras := t.httpExtra
+	t.mu.RUnlock()
+	for _, e := range extras {
+		mux.HandleFunc(e.pattern, e.handler)
+	}
 
 	t.server = &http.Server{
 		Addr:         fmt.Sprintf(":%d", port),

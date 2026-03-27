@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
 )
 
 // BenchmarkZKProofGenerationClassical benchmarks classical ZK proof generation (all 3 proofs)
@@ -21,7 +21,7 @@ func BenchmarkZKProofGenerationClassical(b *testing.B) {
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -69,7 +69,7 @@ func BenchmarkZKProofVerificationClassical(b *testing.B) {
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue credential: %v", err)
 	}

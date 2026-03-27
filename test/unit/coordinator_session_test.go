@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/protocol/coordinator"
+	"tsig/internal/protocol/coordinator"
 )
 
 // TestNewSession tests session creation

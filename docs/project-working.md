@@ -1,14 +1,24 @@
-# UMPC — How the project works (in-depth)
+# TSIG — How the project works (in-depth)
 
-This document explains **end-to-end how the codebase behaves**: components, data flows, cryptography, MPC paths, configuration, and testing. For the formal **security model, threat model, and publication framing**, see [`architecture.md`](./architecture.md), [`threat-model-mpc.md`](./threat-model-mpc.md), and [`publication-evaluation-plan.md`](./publication-evaluation-plan.md).
+## What this project is
 
-**Scope:** The implementation is a **research prototype** — not a hardened production system.
+This is a **cryptographic systems paper artifact**. The goal is a cryptographic result, not a deployed system.
+
+**In scope:** formal definitions + proofs + concrete construction (PS + pseudonym + ZK + FROST) + implementation to validate correctness + benchmarks showing practicality.
+
+**Out of scope — do not add:** deployment, production hardening, network security, key management infrastructure, operational security, compliance.
+
+The implementation validates the construction. See [`architecture.md`](./architecture.md) for the normative cryptographic spec.
+
+---
+
+This document explains **how the codebase implements TSIG**. Normative scope — **admission + FROST** for a specification-complete system — is in [`architecture.md`](./architecture.md) (**TSIG scope** and **§12** completion criteria). The **revocation / Groth16** path is an **extension**, not required for that core.
 
 ---
 
 ## Table of contents
 
-1. [What UMPC is](#1-what-umpc-is)
+1. [What TSIG is](#1-what-tsig-is)
 2. [Repository map](#2-repository-map)
 3. [Cryptographic foundations](#3-cryptographic-foundations)
 4. [Credentials (Layer 1)](#4-credentials-layer-1)
@@ -16,26 +26,25 @@ This document explains **end-to-end how the codebase behaves**: components, data
 6. [Zero-knowledge bundle (Layer 3)](#6-zero-knowledge-bundle-layer-3)
 7. [Revocation and non-revocation proofs](#7-revocation-and-non-revocation-proofs)
 8. [Coordinator, sessions, and admission](#8-coordinator-sessions-and-admission)
-9. [MPC: two execution models](#9-mpc-two-execution-models)
-10. [Field, Shamir, Beaver, and OT](#10-field-shamir-beaver-and-ot)
-11. [Transport, TLS, and HTTP messaging](#11-transport-tls-and-http-messaging)
-12. [Environment variables and build tags](#12-environment-variables-and-build-tags)
-13. [Binaries (`cmd/`)](#13-binaries-cmd)
-14. [Testing strategy](#14-testing-strategy)
-15. [Known limitations (honest summary)](#15-known-limitations-honest-summary)
+9. [Transport, TLS, and HTTP messaging](#9-transport-tls-and-http-messaging)
+10. [Environment variables and build tags](#10-environment-variables-and-build-tags)
+11. [Binaries (`cmd/`)](#11-binaries-cmd)
+12. [Testing strategy](#12-testing-strategy)
+13. [Benchmark scenarios](#13-benchmark-scenarios)
+14. [Known limitations](#14-known-limitations)
+15. [Implementation status](#15-implementation-status)
 
 ---
 
-## 1. What UMPC is
+## 1. What TSIG is
 
-**Unlinkable Multi-Party Computation (UMPC)** combines:
+```
+TSIG = Unlinkable admission layer  +  FROST signing (RFC 9591)
+```
 
-1. **Anonymous credentials** (Pointcheval–Sanders signatures on BLS12-381) so the coordinator can verify policy without learning long-term identity.
-2. **Per-session pseudonyms** derived from the same secret scalar used in the credential, multiplied by a session-specific hash-to-curve point — so different sessions yield **unlinkable** pseudonyms unless you break DDH / the pairing assumptions.
-3. **Zero-knowledge proofs** that bind credential possession, correct pseudonym derivation, and uniqueness (per session), optionally non-revocation.
-4. **MPC** over participant inputs, identified by pseudonyms — implemented primarily as a **relay** (coordinator forwards messages; participants run logic locally), with **legacy** coordinator-side engines for benchmarks and integration tests.
-
-The **scientific story** is: *authenticate and enforce policy without linking sessions*. The **engineering story** is: *typed message flow + BLS/PS + ZK + field arithmetic + relay or engine*.
+1. **Credentials:** Pointcheval–Sanders on **BLS12-381**; issuer proves key-share eligibility under policy.
+2. **Admission (each round):** \(pid = k_i \cdot \operatorname{HashToG1}(\text{round\_id})\); ZK binds credential + derivation; coordinator admits by **pseudonym** (see `architecture.md` for security).
+3. **Signing:** **FROST** [RFC 9591] only — two-round threshold Schnorr.
 
 ---
 
@@ -43,211 +52,294 @@ The **scientific story** is: *authenticate and enforce policy without linking se
 
 | Area | Path | Role |
 |------|------|------|
-| BLS12-381, PS, pairing, hash-to-curve | `internal/core/crypto/classical/` | Elliptic-curve crypto (uses Cloudflare **circl**). |
-| Domain separation tags | `internal/core/crypto/common/` | DST strings for hashing / challenges. |
-| Credentials | `internal/identity/credential/` | Issue, serialize, revocation lists, Merkle/SMT helpers. |
+| Go module | `go.mod` (`module tsig`) | Import prefix `tsig/...`. |
+| BLS12-381, PS, hash-to-curve | `internal/crypto/classical/` | Credential-layer crypto (**circl**). |
+| DSTs | `internal/crypto/common/` | Hash / challenge domain separation. |
+| Credentials | `internal/identity/credential/` | Issue, serialize, revocation, SMT helpers. |
 | Pseudonyms | `internal/identity/pseudonym/` | `DerivePseudonym`. |
-| ZK proofs | `internal/identity/zkproof/` | Cred, deriv, unique, sigma, non-revocation (Groth16 behind build tag). |
-| MPC core | `internal/protocol/mpc/` | Field25519, Shamir, `SecureMPCEngine`, `PlaceholderMPCEngine`, Beaver, OT, comparison stubs. |
-| Participant MPC | `internal/protocol/participant/` | `SumParticipantEngine`, `ProductParticipantEngine`, `ParticipantEngine` interface. |
-| Coordinator | `internal/protocol/coordinator/` | Sessions, admission, relay, distribution, `ProtocolFlow`, HTTP handlers. |
-| Messages | `internal/protocol/messages/` | Serialization of wire types. |
-| Transport | `internal/protocol/transport/` | HTTP server/client, optional TLS. |
-| Facade | `internal/protocol/protocol.go` | Re-exports types so tests can import `umpc/internal/protocol`. |
-| Issuer CLI | `cmd/issuer/` | Issue credentials (development / demo). |
-| Coordinator CLI | `cmd/coordinator/` | Run coordinator. |
-| Participant CLI | `cmd/participant/` | Join session, derive pseudonym, build proofs, submit, run relay protocol with optional TLS flags. |
-| Tests | `test/unit/`, `test/integration/` | Unit and integration tests. |
-| Benchmarks | `test/benchmark/` | Performance / size benchmarks. |
+| ZK proofs | `internal/identity/zkproof/` | π_cred, π_deriv, π_unique (**required**); π_nonrev = **revocation extension** (Groth16; build tag `no_zk_snark` stubs it). |
+| **FROST signing** | `internal/protocol/frost/` | **Target:** RFC 9591 implementation (`doc.go`). |
+| Coordinator | `internal/protocol/coordinator/` | Sessions, admission, HTTP handlers. |
+| Messages / transport | `internal/protocol/messages/`, `transport/` | Wire types, HTTP; TLS is **deployment** configuration. |
+| Facade | `internal/protocol/protocol.go` | Re-exports for `tsig/internal/protocol`. |
+| **cmd** | `issuer/`, `coordinator/`, `signer/` | CLI entrypoints. |
+| Tests | `test/unit/`, `test/integration/`, `test/benchmark/` | Identity, coordinator, and admission-focused. |
 
 ---
 
 ## 3. Cryptographic foundations
 
-- **Curve:** BLS12-381 (**G1** for pseudonyms and PS σ in G1; **G2** for issuer public key; **GT** for pairings and π_cred Schnorr step).
-- **PS signatures:** `internal/core/crypto/classical/ps.go` — sign/verify/randomize per Pointcheval–Sanders.
-- **Hashing:** `hash.go` — XMD-SHA-256 for `HashToScalar`; **RFC 9380**-style hash-to-G1 via circl for `HashToG1`.
-- **MPC field:** Prime **p = 2²⁵⁵ − 19** (`field25519`), big-endian 32-byte field elements for Shamir shares and additive operations.
+- **BLS12-381** for credentials and pseudonyms (G1/G2/GT as in code).
+- **PS** — `classical/ps.go`.
+- **RFC 9380**-style **HashToG1** — `hash.go` / circl.
+- **FROST** ciphersuite: **FROST(ristretto255, SHA-512)**, context string `"FROST-RISTRETTO255-SHA512-v1"` per RFC 9591 §6.3. Implemented in `internal/protocol/frost/` using Cloudflare circl’s Ristretto255 group.
+- **Two curves in use:** BLS12-381 (credential/pseudonym/ZK layer) and Ristretto255 (FROST signing layer). These are separate domains — see `architecture.md §10.4`.
+- All DST values: `internal/crypto/common/dst.go` — see `architecture.md §8.2` for the full table.
 
 ---
 
 ## 4. Credentials (Layer 1)
 
-**Issuance** (`credential.IssueCredential`):
-
-1. Sample a random scalar `k_i`; store **32-byte** `SecretKey`.
-2. **Key commitment** `K = k_i · G1` (G1 generator).
-3. Build message scalar `m = HashToScalar( K || expiry || attrs )` with domain `DST_UMPC_CRED` (see `BuildCredentialMessageInput` / `message_hash.go`).
-4. PS-sign `m` → `(σ₁, σ₂)` in G1.
-5. Optional revocation id from `K` for SMT enrollment.
-
-The **coordinator never sees `k_i` in the clear**; it sees ZK proofs and public/advertised fields (`Attributes`, `ExpiryTime`, pseudonym bytes).
+Same flow as in `architecture.md` §8.3: `IssueCredential`, `K = k_i \cdot G1`, `m = \text{HashToScalar}(K \| \text{expiry} \| \text{attrs})`, PS signature; revocation tag **only if** using the revocation extension.
 
 ---
 
 ## 5. Pseudonyms (Layer 2)
 
-**Derivation** (`pseudonym.DerivePseudonym`):
-
-- Parse `k_i` from `SecretKey` with `ScalarFromBytes` — **the same scalar** as in issuance (`K = k_i·G1`).
-- `H_sid = HashToG1(sessionID, DST_UMPC_PSEUDONYM)` (RFC 9380 / circl).
-- `pid = k_i · H_sid` (G1).
-
-**Unlinkability across sessions:** For fixed `k_i`, changing `sessionID` changes `H_sid`, hence changes `pid`. The ZK proofs (π_deriv / π_unique) prove the **same** `k_i` satisfies both `K = k_i·G1` and `pid = k_i·H_sid` for the declared session — so the proof bundle is **consistent** with one credential secret.
-
-**Encoding:** Pseudonym is **48 bytes** compressed G1 (`G1ToBytes` / `BytesCompressed`).
+`pseudonym.DerivePseudonym`: `H = \operatorname{HashToG1}(\text{round\_id}, \text{DST})`, `pid = k_i \cdot H`.
 
 ---
 
 ## 6. Zero-knowledge bundle (Layer 3)
 
-The participant sends a **`ZKProof`** structure containing:
+| Proof | Location | Role |
+|-------|----------|------|
+| π_cred | `zkproof/credential.go` | PS + Schnorr-in-GT; order: `VerifyCredProof`. |
+| π_deriv | `zkproof/derivation.go` | Same \(k\) for \(pid\) and \(K\). |
+| π_unique | `zkproof/uniqueness.go` | Independent challenge (`DST_CHALLENGE_UNIQUE` ≠ `DST_CHALLENGE_DERIV`). |
+| π_nonrev | `zkproof/nonrevocation*.go` | **Revocation extension only**; Groth16 path. Build tag `no_zk_snark` stubs it for builds that omit SNARKs. |
 
-| Proof | File(s) | What it shows |
-|-------|---------|----------------|
-| **π_cred** | `zkproof/credential.go` | Knowledge of `m` with valid **randomized** PS signature on `m`; PS verify + Schnorr-in-GT; binds `K`, expiry, attrs, `messageHash`, `sid`. |
-| **π_deriv** | `zkproof/derivation.go` | Same `k`: `pid = k·H_sid` and `K = k·G1` (Schnorr-style, Fiat–Shamir with `DST_CHALLENGE_DERIV`). |
-| **π_unique** | `zkproof/uniqueness.go` | **Same statement** as π_deriv but independent challenge (`DST_CHALLENGE_UNIQUE`) — duplicate detection is still primarily **coordinator map of pseudonym bytes**; see `architecture.md` §4.4. |
-| **π_nonrev** (optional) | `zkproof/nonrevocation*.go` | Non-membership of revocation tag in SMT; **Groth16** when built with ZK-SNARK support. |
+**K cross-proof consistency (`VerifyZKProof` Step 4):**
 
-**Verifier order matters for π_cred:** identity of σ₁′, context match, message hash recompute, **`PSVerify`**, then Schnorr-in-GT — see `VerifyCredProof` and `architecture.md` §3.1.
-
-**Key consistency:** Admission requires **byte-equal** `K` across CredProof, DerivProof, UniqueProof (`admission.go`).
+`VerifyZKProof` in `zkproof/types.go` verifies the bundle in five ordered steps:
+1. `VerifyCredProof` — PS verify + Schnorr-in-GT
+2. `VerifyDerivProof` — DLog equality for pid and K
+3. `VerifyUniqueProof` — same statement, independent DST
+4. **Key binding** — serialize `KeyCommitment` from all three proofs and compare with `crypto/subtle.ConstantTimeCompare`. All three must be identical. Without this, an adversary can present π_cred for key k₁ and π_deriv for k₂ — both pass individually but represent different identities.
+5. `VerifyNonRevProof` — only if `revocationList` is non-empty
 
 ---
 
 ## 7. Revocation and non-revocation proofs
 
-- **Off-chain structure:** Sparse Merkle Tree (SMT) over revocation tags; proofs and roots in `credential/revocation_smt.go` and related files.
-- **On-chain ZK:** With tag `no_zk_snark` **disabled**, `nonrevocation_zk.go` compiles Groth16 prove/verify for a fixed circuit (BLS12-381 scalar field). With `-tags no_zk_snark`, stubs return errors (faster builds).
-- **Trusted setup:** Groth16 `Setup` runs in-process; this is a **research artifact** — not a production MPC ceremony.
+SMT + Groth16 for \(\pi_{\text{nonrev}}\) when that extension is enabled. **Not** part of minimal TSIG. See `architecture.md §4.5` for the full cryptographic specification; this section covers the implementation details.
+
+### 7.1 Circuit implementation
+
+**File:** `internal/identity/zkproof/nonrevocation_zk.go` (build tag `!no_zk_snark`)
+
+```go
+const smtDepth = 256   // depth of the Sparse Merkle Tree
+```
+
+The circuit struct:
+
+```go
+type nonRevocationCircuitClassical struct {
+    KeyCommitment [48]uints.U8  `gnark:",public"`   // K = k·G₁
+    EpochSalt     [32]uints.U8  `gnark:",public"`   // anti-replay salt
+    MerkleRoot    [32]uints.U8  `gnark:",public"`   // published SMT root
+    Siblings      [256][32]uints.U8                 // private: 256 Merkle siblings
+}
+```
+
+`gnark` compiles this to **13,335,445 R1CS constraints** (reported at compile time as `nbConstraints=13335445`). The cost is dominated by 257 SHA-256 invocations inside the circuit (1 for the revocation tag + 1 per tree level). SHA-256 is not ZK-friendly and costs ~50,000 constraints per call.
+
+### 7.2 Artifact files and key loading
+
+Keys are stored under `TSIG_GROTH16_KEYS_DIR` (default: `~/.cache/tsig/groth16_nonrevocation/`). When tests are run via `make test`, the Makefile sets `TSIG_GROTH16_KEYS_DIR=test/testdata/groth16_nonrevocation` to use pre-generated keys.
+
+| File | Role |
+|------|------|
+| `r1cs.bin` | Compiled constraint system — loaded by both prover and verifier |
+| `pk.bin` | Proving key (~1–2 GB) — used by `groth16.Prove` on the signer side |
+| `pk.sha256` | SHA-256 checksum of `pk.bin` — verified by loader before use |
+| `vk.bin` | Verifying key (small) — used by `groth16.Verify` on the coordinator side |
+| `version.txt` | Artifact version string — must match `groth16ArtifactVersion` in code; bumped when the circuit changes |
+
+Key generation flow (`loadOrInitGroth16KeysInDir`):
+1. Try to load from disk (`tryLoadGroth16Keys`) — fast path if artifacts exist.
+2. Acquire an exclusive lock file (`.setup.lock`) to serialize concurrent first-run setup.
+3. Compile R1CS: `frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &circuit)` — ~4 min.
+4. Run trusted setup: `groth16.Setup(ccs)` — **~10–40 min, 30–46 GB RAM peak**.
+5. Write artifacts atomically (temp file → rename) with `pk.sha256` checksum.
+
+### 7.3 Generating keys (one-time)
+
+```bash
+# From repo root, inside WSL (requires ≥14 GB RAM available to WSL):
+go run ./scripts/generate-groth16-testdata
+# Writes to: test/testdata/groth16_nonrevocation/
+```
+
+This uses `MaterializeGroth16KeysToDir` which calls the same locking path as the runtime, so concurrent callers are safe. Once done, the keys are reused for all subsequent test runs.
+
+### 7.4 Test coverage
+
+The four Groth16 tests live in `test/unit/zkproof/nonrevocation_test.go` (skipped with `-tags no_zk_snark`):
+
+| Test | What it proves | Attack it covers |
+|------|---------------|-----------------|
+| `TestNonRevProofClassical` | Valid credential with a valid non-membership path → proof accepted and verified | Baseline correctness |
+| `TestNonRevProofWrongRoot` | Proof generated for one root, verified against a different root → rejected | Coordinator publishing a tampered root to frame a signer |
+| `TestNonRevProofEpochSaltMismatch` | Proof from a previous epoch (different salt) submitted in current epoch → rejected | Replay of an old non-revocation proof after a credential is revoked in a later epoch |
+| `TestNonRevProofReplayAttack` | Proof for credential A submitted with credential B's public inputs → rejected | Cross-credential proof substitution |
+
+Two integration tests in `test/integration/revocation_test.go` cover the full admission path:
+- `TestAdmissionRejectsRevokedCredential` — revoked credential is rejected at coordinator even with a valid ZK bundle.
+- `TestMultipleRevocationScenarios` — mix of revoked and valid credentials; only valid ones are admitted.
+
+### 7.5 Build tags
+
+| Tag | Effect |
+|-----|--------|
+| *(none)* | Full Groth16 path compiled in; requires gnark dependencies |
+| `-tags no_zk_snark` | Stubs out `GenerateNonRevProof` / `VerifyNonRevProof` with errors; fast build, no gnark |
+
+The stub is in `nonrevocation_zk_stub.go` (build tag `no_zk_snark`). All other ZK proofs (π_cred, π_deriv, π_unique) are unaffected by this tag.
 
 ---
 
 ## 8. Coordinator, sessions, and admission
 
-### Session object
+- **`VerifyAdmissionRequest`** (`coordinator/admission.go`): duplicate checks, then ZK, policy, \(\pi_{\text{nonrev}}\) **if** configured, admit under lock.
+- **`ProtocolFlow`** orchestrates admission; **FROST** is the signing target after admission (`architecture.md` §12).
 
-- Holds `SessionID`, min/max participants, deadline, MPC function name, **participants map** keyed by **string(48-byte pseudonym)**, optional revocation list, result storage, relay state.
+**Distributed FROST signing (after admission):**
 
-### Admission (`coordinator/admission.go` → `VerifyAdmissionRequest`)
+Triggered when `admittedCount == threshold` inside `admitParticipant` → calls `PrepareFROSTKeys`. The signing flow is:
 
-Rough order:
+```
+1. PrepareFROSTKeys(session, t)
+      TrustedDealerKeyGen(t, t, rand.Reader) → gpk, shares[0..t-1]
+      Encrypt each share → session.FROSTKeyShares[pseudonymKey]
+      session.Status = FROSTKeyDist
 
-1. **Session ID** matches (constant-time compare).
-2. **Fast rejects:** deadline, session not open, full, **duplicate pseudonym**.
-3. **ZK:** `verifyZKProofs` — π_cred, key alignment, π_deriv, π_unique.
-4. **Policy:** expiry, required attributes.
-5. **Non-revocation** if revocation list non-empty.
-6. **`AddParticipant`** under lock (atomic re-check; prevents TOCTOU races).
+2. Each signer: POST /frost/key-share  (authenticated by pseudonym)
+      Coordinator hands out the signer's share → deleted from map
+      When all shares distributed → session.Status = FROSTRound1
 
-### Protocol flow (`coordinator/protocol_flow.go`)
+3. Each signer locally: frost.Commit(index, keyShare, rand.Reader)
+      POST /frost/commitment  {Index, Hiding, Binding}
+      When t commitments collected → coordinator builds sorted commitment list
+      session.Status = FROSTRound2
 
-- **`ProtocolFlow`** holds issuer `PSKeyPair`, **`MPCEngine`** (see §9), and **`Session`**.
-- **Pseudonym submission:** Deserialize ZK proof, validate pseudonym bytes vs G1, `VerifyAdmissionRequest`, optionally **`updateMPCEngineForClassical`** to register participants in the **legacy** engine when using centralized input submission.
+4. Each signer: GET /frost/commitment-list?session_id=...  (polls until ready)
+      Locally: frost.Sign(msg, keyShare, gpk, nonce, commitmentList) → z_i
+      POST /frost/partial-sig  {Index, ZI}
 
-### Relay (`coordinator/relay.go`)
+5. When t partial sigs collected → FinalizeDistributedFROSTSigning(session)
+      frost.Aggregate + frost.Verify
+      session.LastResult = {R, Z, GPK, threshold, admitted}
+      session.Status = Completed
+```
 
-- **`RelayRouter`**: opaque forwarding of `MPCRelayMessage` payloads between admitted participants; no field arithmetic here.
+The result is stored in `session.LastResult` and returned by the `ResultQuery` handler.
 
----
+Legacy **`MessageTypeInputSubmission`** is **not** used for signing: `ProcessInputSubmission` returns **`ErrInputSubmissionDeprecated`**.
 
-## 9. MPC: two execution models
+**`RequiredAttributes` comparison:**
 
-### A. Primary (relay) — privacy-aligned with “blind coordinator”
-
-- Participants run **`ParticipantEngine`** implementations:
-  - **`SumParticipantEngine`** — sum / average: two rounds (additive shares + local sums).
-  - **`ProductParticipantEngine`** — product: input sharing + **Beaver** multiplications; `d`, `e` openings are public among parties.
-- Coordinator only **routes** messages; **does not** run the secure arithmetic on inputs in this mode.
-
-### B. Legacy (coordinator `MPCEngine`) — tests, benchmarks, HTTP `ProcessInputSubmission`
-
-Used when shares are submitted to the coordinator and accumulated in **`SecureMPCEngine`** or **`PlaceholderMPCEngine`**:
-
-| Engine | When | Sum/avg | Product | Max/min |
-|--------|------|---------|---------|---------|
-| **SecureMPCEngine** | Default in `NewProtocolFlow` | Adds shares; reconstructs **only** aggregate for sum/avg (no per-user input in that path). | Uses Beaver triples; reconstructs at end. | **Not implemented** (returns error) — needs secure comparison circuit. |
-| **PlaceholderMPCEngine** | If `UMPC_ALLOW_INSECURE_MPC=1` **and** session MPC function is **max** or **min** | N/A | Reconstructs secrets | Reconstructs all inputs — **no input privacy** |
-
-**Malicious-hardening (partial):** `UMPC_MALICIOUS_MPC=1` and `UMPC_MALICIOUS_MPC_KEY` enable **linear MACs** on field-element shares in `SecureMPCEngine` — not full malicious security; see `field25519.go` `ComputeShareMAC`.
-
-**Secure comparison:** `comparison.go` — `CompareSharesSecurely` / greater-than **not implemented**; `CompareEqualSecurely` returns **difference shares**, not a boolean equality bit (documented limitation).
+`validateAdmissionClaims` calls `credential.DecodePolicyAttrs` to strip the 36-byte policy prefix (`KeyShareIndex | SigningGroupID`) from `req.Attributes` before comparing to `session.RequiredAttributes`, which stores bare application attributes. Legacy credentials without the prefix fall back to raw byte comparison.
 
 ---
 
-## 10. Field, Shamir, Beaver, and OT
+## 9. Transport, TLS, and HTTP messaging
 
-- **Shamir:** Degree **n−1** for **n** shares → threshold **n** (all shares needed to reconstruct in this codebase).
-- **Additive splitting:** `SplitAdditiveShares`, range checks — `field_export.go` for participant engines.
-- **Beaver triples:** `(a,b,c)` with `c = ab`; distributed as shares for multiplication steps in product protocol and in `SecureMPCEngine.multiplyShares`.
-- **OT / Gilboa / IKNP:** `internal/protocol/mpc/ot*.go` — optional generation of Beaver material (see integration tests `ot_*_test.go`); detailed assumptions in docs and test names.
+`transport.Transport`: HTTP handlers for session announcement, pseudonym submission, legacy input (deprecated), FROST endpoints under **`/frost/`** (key-share, commitment, commitment-list, partial-sig), results, relay, errors. TLS: `transport/tls.go`; HTTPS terminates at coordinator.
 
 ---
 
-## 11. Transport, TLS, and HTTP messaging
-
-- **`transport.Transport`**: HTTP client/server; handlers registered for `MessageType*` values (session announcement, pseudonym submission, input submission, execute MPC, result query, relay, errors, etc.).
-- **TLS:** `transport/tls.go` — optional CA file and `UMPC_TLS_INSECURE_SKIP_VERIFY` for development. **HTTPS terminates at the coordinator** — the CO process still sees application-layer payloads unless you add participant-to-participant E2E encryption (not implemented).
-
----
-
-## 12. Environment variables and build tags
+## 10. Environment variables and build tags
 
 | Variable | Meaning |
 |----------|---------|
-| `UMPC_ALLOW_INSECURE_MPC=1` | Allows **PlaceholderMPCEngine** (and coordinator uses it for **max/min** when this is set — **reconstructs secrets**). |
-| `UMPC_MALICIOUS_MPC=1` | Enables MAC verification path in `SecureMPCEngine` when MAC key configured. |
-| `UMPC_MALICIOUS_MPC_KEY` | Hex-encoded 32-byte field element for MAC. |
-| `UMPC_TLS_INSECURE_SKIP_VERIFY` | Dev-only TLS verify skip for HTTPS clients. |
-| `UMPC_RUN_SLOW_ZK` | Some tests skip slow Groth16 unless set. |
+| `TSIG_TLS_*`, `TSIG_TLS_INSECURE_SKIP_VERIFY` | TLS for coordinator HTTP (see `transport/tls.go`). |
+| `TSIG_DEBUG_SERIALIZATION` | Extra serialization logs. |
+| `TSIG_BENCH_TRACE` | Benchmark debug tracing. |
+| `TSIG_GROTH16_KEYS_DIR` | Directory for Groth16 proving/verification keys (non-revocation). |
+| `TSIG_GO_TEST_P` | **`go test -p`** value. **Unset → default `1`** in `scripts/run-tests` (stable on WSL). Set e.g. **`8`** to run more test packages in parallel. |
 
-**Build:** `go build -tags no_zk_snark ./...` — omits heavy gnark stack; non-revocation SNARK prover/verifier **stubbed**.
-
----
-
-## 13. Binaries (`cmd/`)
-
-- **`cmd/issuer`**: Generate issuer keys; issue credentials to disk or stdout.
-- **`cmd/coordinator`**: Start HTTP coordinator; load issuer key; session lifecycle.
-- **`cmd/participant`**: Join session, derive pseudonym, build proofs, submit, run relay protocol with optional TLS flags.
-
-Exact flags evolve — use `--help` on each command.
+**Build:** `go build -tags no_zk_snark ./...` skips heavy gnark SNARK path.
 
 ---
 
-## 14. Testing strategy
+## 11. Binaries (`cmd/`)
 
-- **Unit tests (`test/unit/`)**: Crypto (PS, BLS, hash), ZK sub-protocols, credential issuance, MPC field/shamir/engine, coordinator admission (including **full ZK bundle** acceptance test), serialization.
-- **Integration tests (`test/integration/`)**: HTTP + full protocol flows, relay sum/product, OT variants, MPC function suites (with insecure placeholder where max/min required), result query.
-- **Benchmarks (`test/benchmark/`)**: Timing and size metrics for publication pipelines.
+- **`cmd/issuer`**: Issuer keys and credential issuance.
+- **`cmd/coordinator`**: HTTP coordinator.
+- **`cmd/signer`**: Signer client — admission (`join`), **distributed FROST** via **`participate`** (HTTP `/frost/*` on the coordinator); **`get-result`** retrieves the aggregated signature. The **`submit-input`** command is removed (prints a message to use **`participate`**).
 
-Run everything:
+---
+
+## 12. Testing strategy
+
+- **Unit:** `test/unit/` — crypto, ZK, credentials, coordinator admission, serialization.
+- **Integration:** `test/integration/` — HTTP flows, distribution, revocation.
+- **Benchmarks:** `test/benchmark/` — admission vs FROST vs e2e-style costs (see `README.md` / `make benchmark`).
 
 ```bash
-go test ./... -count=1
+go test ./... -count=1 -timeout=0
 ```
 
 ---
 
-## 15. Known limitations (honest summary)
+## 13. Benchmark scenarios
 
-- **Research prototype** — not audited for production.
-- **Max/min** on `SecureMPCEngine`: not implemented securely; placeholder path **leaks** inputs to the computation model that reconstructs.
-- **Groth16** trusted setup per process build; toxic waste not addressed.
-- **Coordinator** in relay mode still sees **plaintext** relay payloads at app layer; TLS protects **wire** only to the CO.
-- **π_unique** duplicates π_deriv’s statement with a different Fiat–Shamir domain — sybil resistance within a session is primarily **duplicate pseudonym enforcement**.
-- **Post-quantum** / PQ branches (if present in types) are out of scope for classical security claims unless explicitly enabled and tested.
+All benchmarks are in `test/benchmark/`. Run with `make benchmark` or `go test -bench=. ./test/benchmark/...`.
+
+### Admission-layer benchmarks (BLS12-381, no FROST)
+
+| Function | File | What it measures |
+|----------|------|-----------------|
+| `BenchmarkPSKeyGen` | `credential_benchmark_test.go` | PS key pair generation |
+| `BenchmarkIssueCredential` | `credential_benchmark_test.go` | Full credential issuance |
+| `BenchmarkVerifyCredential` | `credential_benchmark_test.go` | Credential verification |
+| `BenchmarkDerivePseudonym` | `pseudonym_benchmark_test.go` | Pseudonym derivation `pid = k·H_round` |
+| `BenchmarkGenerateCredProof` | `zkproof_benchmark_test.go` | π_cred proof generation |
+| `BenchmarkVerifyCredProof` | `zkproof_benchmark_test.go` | π_cred proof verification |
+| `BenchmarkGenerateDerivProof` | `zkproof_benchmark_test.go` | π_deriv proof generation |
+| `BenchmarkGenerateUniqueProof` | `zkproof_benchmark_test.go` | π_unique proof generation |
+
+### FROST-layer benchmarks (Ristretto255, isolated from admission)
+
+| Function | File | Parameters | What it measures |
+|----------|------|-----------|-----------------|
+| `BenchmarkFROSTSigning/t=N_n=N` | `frost_benchmark_test.go` | t ∈ {2,5,10,20} | Full FROST: keygen + Round1 + Round2 + Aggregate + Verify |
+| `BenchmarkFROSTKeyGen/t=N_n=N` | `frost_benchmark_test.go` | t ∈ {2,5,10,20} | Trusted-dealer key generation only |
+| `BenchmarkFROSTAggregate/t=N_n=N` | `frost_benchmark_test.go` | t ∈ {2,5,10,20} | Aggregate + Verify only (keygen/nonces pre-built in setup) |
+
+### End-to-end benchmarks
+
+| Function | File | Parameters | What it measures |
+|----------|------|-----------|-----------------|
+| `BenchmarkEndToEndFlowClassical` | `e2e_benchmark_test.go` | — | **Client-side only**: credential issuance + pseudonym derivation + π_cred + π_deriv + π_unique generation. Does NOT include coordinator submission or FROST. |
+| `BenchmarkProtocolFlowWithParticipants/Participants_N` | `e2e_benchmark_test.go` | n ∈ {2,5,10,20,50,100} | Admission path only: credential issuance (setup), then per-iteration: fresh session + ZK proof generation × n + `ProcessPseudonymSubmission` × n. Does NOT include FROST. |
+| `BenchmarkEndToEndDistributed/t=N` | `frost_benchmark_test.go` | t ∈ {2,5,10,20} | **Full session cost**: credential issuance + pseudonym derivation + ZK proof generation + coordinator admission + FROST keygen + Round 1 + Round 2 + Aggregate + Verify. Use this to claim "admission overhead over plain FROST" by comparing with `BenchmarkFROSTSigning/t=N_n=N`. |
+
+### Important benchmark design notes
+
+- **Session per iteration:** `BenchmarkProtocolFlowWithParticipants` creates a fresh `session_id` and `NewProtocolFlow` per `b.N` iteration so every admission goes through full ZK verification. A shared session would hit the cheap duplicate-pseudonym rejection path after the first iteration.
+- **Credentials issued once:** In `BenchmarkProtocolFlowWithParticipants`, credentials are issued once in setup (outside `b.N`) since they are session-independent. Only the session and pseudonym derivation are inside the loop.
+- **FROST benchmarks are isolated:** The FROST benchmarks (`frost_benchmark_test.go`) do not involve PS credentials or pseudonyms. They measure the pure FROST cryptographic cost for comparison against admission overhead.
+- **`BenchmarkEndToEndDistributed`** covers the full admission → distributed FROST path in one function (t ∈ {2,5,10,20}). Compare against `BenchmarkFROSTSigning/t=N_n=N` to isolate admission overhead.
+
+## 14. Known limitations
+
+- Not audited for production.
+- **Groth16** in-process setup (research).
+- Coordinator sees **TLS** plaintext at app layer unless E2E added.
+- **FROST layer:** coordinator still sees **signing indices/partials** during signing ([RFC 9591]); admission pseudonyms are a **separate** guarantee (`architecture.md` §11).
+
+---
+
+## 15. Implementation status
+
+| Item | Status |
+|------|--------|
+| Admission (PS + pseudonym + ZK) | **Implemented** |
+| FROST RFC 9591 in `internal/protocol/frost` | **Implemented** — signing primitives plus **distributed** Round 1/2 on signers; coordinator = trusted-dealer keygen + relay + aggregate (`PrepareFROSTKeys`, `/frost/*`, `FinalizeDistributedFROSTSigning`). |
+| Coordinator path after admission | **Wired** — see **`distributed-frost-plan.md`** and **`research-roadmap-and-benchmarks.md`**. **`SigningGroupID` ↔ session FROST key** binding is **implemented** (`PrepareFROSTKeys`, `KeyShareResponse`, signer verify). **DKG** / long-lived keys remain out of scope. |
+
+See **`architecture.md` §12** for the **mandatory** reference-implementation checklist (Groth16 / \(\pi_{\text{nonrev}}\) is **not** on that list). **DKG** (replacing trusted-dealer keygen) and **long-lived** keys across sessions are **not** the current artifact model.
 
 ---
 
 ## See also
 
-- [`architecture.md`](./architecture.md) — formal layers, constructions, admission order, notation.
-- [`threat-model-mpc.md`](./threat-model-mpc.md) — what is and is not guaranteed.
-- [`phases-0-and-1.md`](./phases-0-and-1.md) — relay vs legacy engine, TLS notes.
-- [`publication-evaluation-plan.md`](./publication-evaluation-plan.md) — evaluation checklist and commands.
+- [`architecture.md`](./architecture.md) — normative TSIG scope, security model, completion criteria (§12).
+- [`README.md`](./README.md) — doc index.
 
 ---
 
-*This file focuses on **how the implementation works**. For theorem-level security claims, cite the architecture doc and threat model alongside this map.*
+*This file describes **how the repo works today**; TSIG **definition** is fixed in `architecture.md`.*

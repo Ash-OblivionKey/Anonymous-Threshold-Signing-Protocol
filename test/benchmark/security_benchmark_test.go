@@ -5,10 +5,10 @@ import (
 	"math"
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
 )
 
 // BenchmarkUnlinkabilityEntropy measures entropy of pseudonyms for unlinkability verification
@@ -27,11 +27,13 @@ func BenchmarkUnlinkabilityEntropy(b *testing.B) {
 
 	for user := 0; user < numUsers; user++ {
 		userID := make([]byte, 32)
-		rand.Read(userID)
+		if _, err := rand.Read(userID); err != nil {
+			b.Fatalf("rand.Read userID: %v", err)
+		}
 		attributes := []byte("authorized")
 		expiryTime := int64(9999999999)
 
-		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 		if err != nil {
 			b.Fatalf("Failed to issue credential: %v", err)
 		}
@@ -41,7 +43,9 @@ func BenchmarkUnlinkabilityEntropy(b *testing.B) {
 
 		for session := 0; session < numSessions; session++ {
 			sessionID := make([]byte, 32)
-			rand.Read(sessionID)
+			if _, err := rand.Read(sessionID); err != nil {
+				b.Fatalf("rand.Read sessionID: %v", err)
+			}
 
 			_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
 			if err != nil {
@@ -102,11 +106,13 @@ func BenchmarkSybilResistance(b *testing.B) {
 	}
 
 	userID := make([]byte, 32)
-	rand.Read(userID)
+	if _, err := rand.Read(userID); err != nil {
+		b.Fatalf("rand.Read userID: %v", err)
+	}
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -129,8 +135,14 @@ func BenchmarkSybilResistance(b *testing.B) {
 			b.Fatalf("Failed to derive pseudonym 2: %v", err)
 		}
 
-		pid1Bytes, _ := classical.G1ToBytes(derivData1.Pseudonym)
-		pid2Bytes, _ := classical.G1ToBytes(derivData2.Pseudonym)
+		pid1Bytes, err := classical.G1ToBytes(derivData1.Pseudonym)
+		if err != nil {
+			b.Fatalf("G1ToBytes pid1: %v", err)
+		}
+		pid2Bytes, err := classical.G1ToBytes(derivData2.Pseudonym)
+		if err != nil {
+			b.Fatalf("G1ToBytes pid2: %v", err)
+		}
 
 		if string(pid1Bytes[:48]) != string(pid2Bytes[:48]) {
 			b.Fatal("Pseudonyms should be identical for same credential and session")
@@ -149,7 +161,7 @@ func BenchmarkZKProofSoundness(b *testing.B) {
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -190,7 +202,10 @@ func BenchmarkZKProofSoundness(b *testing.B) {
 			if err == nil {
 				invalidProof.Commitment1 = corruptedCommit
 			} else {
-				response1Bytes := classical.ScalarToBytes(invalidProof.Response1)
+				response1Bytes, err := classical.ScalarToBytes(invalidProof.Response1)
+				if err != nil {
+					b.Fatalf("ScalarToBytes: %v", err)
+				}
 				response1Bytes[0] ^= 0xFF
 				invalidScalar, err2 := classical.ScalarFromBytes(response1Bytes[:])
 				if err2 == nil {
@@ -198,7 +213,10 @@ func BenchmarkZKProofSoundness(b *testing.B) {
 				}
 			}
 		} else {
-			response1Bytes := classical.ScalarToBytes(invalidProof.Response1)
+			response1Bytes, err := classical.ScalarToBytes(invalidProof.Response1)
+			if err != nil {
+				b.Fatalf("ScalarToBytes: %v", err)
+			}
 			response1Bytes[0] ^= 0xFF
 			corruptedResp, err := classical.ScalarFromBytes(response1Bytes[:])
 			if err != nil {
@@ -232,7 +250,7 @@ func BenchmarkZKProofCompleteness(b *testing.B) {
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
+	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue credential: %v", err)
 	}

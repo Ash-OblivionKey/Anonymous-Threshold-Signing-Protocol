@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
 // RevocationSnapshot is a signed snapshot of the revocation list.
@@ -75,7 +75,7 @@ func CreateSignedRevocationSnapshot(rl *RevocationList, issuerKeyPair *classical
 	if err != nil {
 		return nil, err
 	}
-	msgScalar, err := classical.HashToScalar(payloadBytes, []byte(common.DST_UMPC_REVOKE_SNAPSHOT))
+	msgScalar, err := classical.HashToScalar(payloadBytes, []byte(common.DST_TSIG_REVOKE_SNAPSHOT))
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func VerifyRevocationSnapshot(snapshot *RevocationSnapshot, issuerKeyPair *class
 	if err != nil {
 		return nil, err
 	}
-	msgScalar, err := classical.HashToScalar(payloadBytes, []byte(common.DST_UMPC_REVOKE_SNAPSHOT))
+	msgScalar, err := classical.HashToScalar(payloadBytes, []byte(common.DST_TSIG_REVOKE_SNAPSHOT))
 	if err != nil {
 		return nil, err
 	}
