@@ -10,12 +10,11 @@ import (
 	"os"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/protocol/coordinator"
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/mpc"
-	"umpc/internal/protocol/transport"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/protocol/coordinator"
+	"tsig/internal/protocol/messages"
+	"tsig/internal/protocol/transport"
 )
 
 var (
@@ -24,7 +23,7 @@ var (
 	tlsKeyFile         = flag.String("tls-key", "", "PEM private key for HTTPS (requires -tls-cert; or set "+transport.EnvTLSKeyFile+")")
 	issuerPKFile       = flag.String("issuer-pk", "", "Path to issuer public key file")
 	sessionID          = flag.String("session", "", "Session ID to create")
-	mpcFunction        = flag.String("function", "sum", "MPC function: sum, average, max, min, product")
+	mpcFunction        = flag.String("function", "sum", "MPC function: sum, average, product")
 	minParticipants    = flag.Int("min-participants", 2, "Minimum number of participants")
 	maxParticipants    = flag.Int("max-participants", 10, "Maximum number of participants")
 	command            = flag.String("command", "start", "Command: start, execute, status")
@@ -98,7 +97,7 @@ func startCoordinator() error {
 	// This enables the coordinator to process incoming messages from participants
 	handlers.RegisterAllHandlers(tr)
 
-	// Optional HTTPS: -tls-cert/-tls-key or UMPC_TLS_CERT_FILE / UMPC_TLS_KEY_FILE
+	// Optional HTTPS: -tls-cert/-tls-key or TSIG_TLS_CERT_FILE / TSIG_TLS_KEY_FILE
 	cert := *tlsCertFile
 	key := *tlsKeyFile
 	if cert == "" && key == "" {
@@ -134,15 +133,14 @@ func startCoordinator() error {
 	if *sessionID != "" {
 		sessionIDBytes := []byte(*sessionID)
 
-		// Validate MPC function
-		mpcFunc, err := mpc.ValidateMPCFunction(*mpcFunction)
-		if err != nil {
-			return fmt.Errorf("invalid MPC function: %w", err)
+		mpcName := *mpcFunction
+		if mpcName == "" {
+			mpcName = "sum"
 		}
 
 		announcement := &messages.SessionAnnouncement{
 			SessionID:       sessionIDBytes,
-			MPCFunction:     string(mpcFunc),
+			MPCFunction:     mpcName,
 			MinParticipants: *minParticipants,
 			MaxParticipants: *maxParticipants,
 			Deadline:        time.Now().Add(1 * time.Hour).Unix(),

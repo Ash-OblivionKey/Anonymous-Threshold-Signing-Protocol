@@ -3,7 +3,7 @@ package crypto_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
+	"tsig/internal/crypto/classical"
 )
 
 // TestPedersenCommitment tests Pedersen commitment scheme

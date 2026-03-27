@@ -2,18 +2,12 @@ package messages
 
 // MPCRelayMessage is the wire envelope for relay messages forwarded between
 // participants by the coordinator. The coordinator inspects only the routing
-// header (SessionID, From, To, Round) and enqueues Payload verbatim in the
-// recipient's per-session queue.
-//
-// Payload must be encrypted by the transport layer before transmission so that
-// the coordinator cannot read share material. In the Phase 2 research prototype,
-// transport-layer encryption is not yet in place (Phase 1.3 future milestone);
-// individual shares are random field elements and do not equal any input value.
+// header (SessionID, From, To, Round) and forwards Payload verbatim.
 type MPCRelayMessage struct {
-	// Version is the wire protocol version (must match SessionParams.Version).
+	// Version is the wire protocol version.
 	Version uint8 `json:"v"`
 
-	// SessionID identifies the MPC session this message belongs to.
+	// SessionID identifies the session this message belongs to.
 	SessionID []byte `json:"sid"`
 
 	// From is the 48-byte compressed G1 pseudonym of the sending participant.
@@ -21,15 +15,13 @@ type MPCRelayMessage struct {
 
 	// To is the 48-byte compressed G1 pseudonym of the intended recipient.
 	// An all-zero value means broadcast to all admitted participants in this
-	// session (excluding the sender). The coordinator fans out the message
-	// to each admitted participant's queue.
+	// session (excluding the sender).
 	To [48]byte `json:"to"`
 
-	// Round is the MPC protocol round index (for ordering and deadline tracking).
+	// Round is the protocol round index.
 	Round int `json:"round"`
 
-	// Payload is the message body forwarded verbatim by the relay.
-	// Must be transport-encrypted before wire transmission (see note above).
+	// Payload is the message body forwarded verbatim.
 	Payload []byte `json:"payload"`
 }
 
@@ -69,9 +61,7 @@ type MPCRelayPollResponse struct {
 }
 
 // SessionReadyNotification is broadcast by the coordinator to all admitted
-// participants once the session is ready to begin (Phase 1.5 step 4).
-// It carries the complete admitted participant list so each participant can
-// initialise its ParticipantEngine with the correct peer set.
+// participants once the session is ready to begin.
 type SessionReadyNotification struct {
 	// Version is the wire protocol version for this session.
 	Version uint8 `json:"v"`
@@ -81,9 +71,8 @@ type SessionReadyNotification struct {
 
 	// Participants is the complete list of admitted participant pseudonyms
 	// (48-byte compressed G1 points), in stable coordinator-assigned order.
-	// Each engine uses this list to assign share indices.
 	Participants [][48]byte `json:"participants"`
 
-	// Function is the MPC function string (e.g. "sum", "average").
+	// Function is the signing function identifier.
 	Function string `json:"function"`
 }

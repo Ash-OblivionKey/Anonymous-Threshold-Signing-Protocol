@@ -1,6 +1,8 @@
 //go:build run_benchmarks
 // +build run_benchmarks
 
+// Statistical benchmark runner for `make benchmark` / `make results` (TSIG identity + admission benches).
+
 package main
 
 import (
@@ -62,18 +64,18 @@ func main() {
 	fmt.Printf("Number of runs: %d\n", count)
 	if count == 1 {
 		fmt.Println("WARNING: n=1 is too minimal for statistical validation")
-		fmt.Println("   - Statistical tests require n≥2")
+		fmt.Println("   - Stddev / CV need multiple samples (n≥2)")
 		fmt.Println("   - Stddev, CV, and outliers will be empty/zero")
 		fmt.Println("   - Use 'make all-validate' (2s, 5 runs) for feature verification (~1 hour)")
 		fmt.Println("   - Use 'make all' (5s, 50 runs) for publication quality (~7 hours)")
 	} else if count < 5 {
 		fmt.Println("NOTE: n<5 - minimal validation mode")
-		fmt.Println("   - Statistical tests will work but may be unreliable")
+		fmt.Println("   - Summary statistics (stddev, CV, outliers) may be unreliable")
 		fmt.Println("   - Use 'make all-validate' (2s, 5 runs) for better validation")
 		fmt.Println("   - Use 'make all' (5s, 50 runs) for publication quality")
 	} else if count < 30 {
 		fmt.Println("Validation mode: n≥5 - sufficient for feature verification")
-		fmt.Println("   - All statistical features will work (stddev, CV, outliers, t-tests)")
+		fmt.Println("   - Summary statistics and CSV consistency checks work (stddev, CV, outliers, CIs)")
 		fmt.Println("   - Results may have wider confidence intervals than publication quality")
 		fmt.Println("   - For publication: use 'make all' (5s, 50 runs)")
 	} else if count < 50 {

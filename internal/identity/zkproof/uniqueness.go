@@ -1,17 +1,36 @@
 package zkproof
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
-	"umpc/internal/identity/pseudonym"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
+	"tsig/internal/identity/pseudonym"
 )
 
 // ============================================================================
 // UNIQUENESS PROOF (π_unique)
 // ============================================================================
+//
+// Security note: π_unique proves EXACTLY the same algebraic statement as
+// π_deriv — namely "pid = k·H_sid  ∧  K = k·G1" — using the identical
+// Schnorr DLog-equality protocol.  The only difference is the Fiat–Shamir
+// domain-separation tag (DST_CHALLENGE_UNIQUE vs DST_CHALLENGE_DERIV).
+//
+// A distinct DST does not produce a stronger proof: an adversary who can
+// forge π_deriv can forge π_unique just as easily.  Requiring both proofs
+// therefore adds verification overhead without adding soundness.
+//
+// Sybil resistance within a single session is provided by the COORDINATOR,
+// which rejects any second admission request that reuses an already-seen
+// pseudonym (Session.AddParticipant, coordinator/session.go).  π_unique
+// does not replace or strengthen that coordinator-side enforcement.
+//
+// The proof is kept in the bundle for research purposes; any future revision
+// that targets a stronger sybil-resistance guarantee (e.g., a proof that
+// binds a fresh per-round nonce into the statement) would replace this file.
 
 // GenerateUniqueProof generates π_unique: same Schnorr DLog-equality statement as π_deriv
 // (pid = k·H_sid and K = k·G1) with an independent Fiat–Shamir challenge (DST_CHALLENGE_UNIQUE).
@@ -43,13 +62,8 @@ func GenerateUniqueProof(secretKey [32]byte, pid *classical.G1, sessionID []byte
 	if err != nil {
 		return nil, err
 	}
-	if len(pidBytes) != len(derivedPidBytes) {
+	if len(pidBytes) != len(derivedPidBytes) || subtle.ConstantTimeCompare(pidBytes, derivedPidBytes) != 1 {
 		return nil, errors.New("pseudonym mismatch")
-	}
-	for i := range pidBytes {
-		if pidBytes[i] != derivedPidBytes[i] {
-			return nil, errors.New("pseudonym mismatch")
-		}
 	}
 
 	// Generate random scalar u for commitments
@@ -108,7 +122,7 @@ func VerifyUniqueProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool,
 	}
 
 	// Recompute H_sid from session ID only
-	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_UMPC_PSEUDONYM))
+	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
 		return false, err
 	}
@@ -137,10 +151,8 @@ func VerifyUniqueProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool,
 	if len(leftKeyBytes) != len(rightKeyBytes) {
 		return false, errors.New("key commitment verification failed: point size mismatch")
 	}
-	for i := range leftKeyBytes {
-		if leftKeyBytes[i] != rightKeyBytes[i] {
-			return false, errors.New("key commitment verification failed: points do not match")
-		}
+	if subtle.ConstantTimeCompare(leftKeyBytes, rightKeyBytes) != 1 {
+		return false, errors.New("key commitment verification failed: points do not match")
 	}
 
 	// Verify pseudonym equation: a_pid + c·pid == r·H_sid
@@ -159,10 +171,8 @@ func VerifyUniqueProof(proof *Proof, pid *classical.G1, sessionID []byte) (bool,
 	if len(leftPidBytes) != len(rightPidBytes) {
 		return false, errors.New("pseudonym verification failed: point size mismatch")
 	}
-	for i := range leftPidBytes {
-		if leftPidBytes[i] != rightPidBytes[i] {
-			return false, errors.New("pseudonym verification failed: points do not match")
-		}
+	if subtle.ConstantTimeCompare(leftPidBytes, rightPidBytes) != 1 {
+		return false, errors.New("pseudonym verification failed: points do not match")
 	}
 
 	return true, nil

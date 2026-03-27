@@ -1,0 +1,363 @@
+cd ~
+wget https://go.dev/dl/go1.26.1.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf go1.26.1.linux-amd64.tar.gz
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
+source ~/.bashrc
+go version
+git clone <URL-of-your-repo>
+cd "<repo-directory>"   # folder containing go.mod
+go mod download
+
+
+
+
+
+it_lab@DESKTOP-52QSE1E:/mnt/e/Dummy_A/Anonymous Threshold Signing Protocol$ make test
+Generating Groth16 testdata (R1CS compile + trusted setup; run once per clone)...
+tsig: generate-groth16-testdata: writing Groth16 artifacts to /mnt/e/Dummy_A/Anonymous Threshold Signing Protocol/test/testdata/groth16_nonrevocation ...
+tsig: generate-groth16-testdata: tsig: Groth16 keys not loaded from /mnt/e/Dummy_A/Anonymous Threshold Signing Protocol/test/testdata/groth16_nonrevocation (open /mnt/e/Dummy_A/Anonymous Threshold Signing Protocol/test/testdata/groth16_nonrevocation/version.txt: no such file or directory); compiling R1CS (first run can take many minutes on slow disks)...
+06:57:30 INF compiling circuit
+06:57:30 INF parsed circuit inputs nbPublic=112 nbSecret=8192
+06:59:22 INF building constraint builder nbConstraints=13335445
+tsig: generate-groth16-testdata: tsig: Groth16 non-revocation: running trusted setup (high CPU/RAM; do not interrupt)...
+tsig: generate-groth16-testdata: tsig: Groth16 non-revocation: writing keys to /mnt/e/Dummy_A/Anonymous Threshold Signing Protocol/test/testdata/groth16_nonrevocation ...
+tsig: generate-groth16-testdata: done (/mnt/e/Dummy_A/Anonymous Threshold Signing Protocol/test/testdata/groth16_nonrevocation)
+Groth16 testdata ready under test/testdata/groth16_nonrevocation/
+Running tests (unit + integration, full cryptographic suite)...
+
+╔══════════════════════════════════════════════════════════════════╗
+║  TSIG — test suite (research prototype)                          ║
+╚══════════════════════════════════════════════════════════════════╝
+
+  What runs:
+    • Unit packages:
+        - test/unit
+        - test/unit/credential
+        - test/unit/crypto
+        - test/unit/pseudonym
+        - test/unit/zkproof
+    • Integration packages:
+        - test/integration
+    • Covered areas: crypto (BLS/PS), credentials, pseudonyms, ZK proofs,
+      coordinator/admission, protocol messages, transport, integration flows.
+  Cryptography: all tests execute (including Groth16 π_nonrev); no optional skips.
+  Go test timeout: 0  (0 = no limit)
+  go test parallelism: -p 1  (default 1 for WSL/RAM safety; override: TSIG_GO_TEST_P=8)
+  go test: -count=1  (no package result cache — avoids stale zkproof logs without on-disk Groth16 keys)
+
+────────────────────────────────────────────────────────
+
+  (1) Unit tests — packages under test/unit/
+      (go test output streams live; Groth16 setup can take a long time)
+
+=== RUN   TestConcurrentAddParticipant
+    coordinator_admission_race_test.go:69: admitted 5 / 20 goroutines (max 5)
+    coordinator_admission_race_test.go:78: final session participant count: 5
+--- PASS: TestConcurrentAddParticipant (0.01s)
+=== RUN   TestConcurrentAdmissionWithNilProof
+--- PASS: TestConcurrentAdmissionWithNilProof (0.01s)
+=== RUN   TestVerifyAdmissionRequest
+--- PASS: TestVerifyAdmissionRequest (0.01s)
+=== RUN   TestVerifyAdmissionRequestValidProofBundle
+--- PASS: TestVerifyAdmissionRequestValidProofBundle (0.04s)
+=== RUN   TestVerifyAdmissionRequestNilInputs
+--- PASS: TestVerifyAdmissionRequestNilInputs (0.00s)
+=== RUN   TestVerifyAdmissionRequestSessionIDMismatch
+--- PASS: TestVerifyAdmissionRequestSessionIDMismatch (0.00s)
+=== RUN   TestDuplicateDetection
+--- PASS: TestDuplicateDetection (0.00s)
+=== RUN   TestDuplicateDetectionWithGetParticipant
+--- PASS: TestDuplicateDetectionWithGetParticipant (0.00s)
+=== RUN   TestErrorFunctions
+--- PASS: TestErrorFunctions (0.00s)
+=== RUN   TestErrorMessages
+--- PASS: TestErrorMessages (0.00s)
+=== RUN   TestErrorWrapping
+--- PASS: TestErrorWrapping (0.00s)
+=== RUN   TestNewSession
+--- PASS: TestNewSession (0.00s)
+=== RUN   TestSessionAddParticipant
+--- PASS: TestSessionAddParticipant (0.00s)
+=== RUN   TestSessionDuplicateDetection
+--- PASS: TestSessionDuplicateDetection (0.00s)
+=== RUN   TestSessionFull
+--- PASS: TestSessionFull (0.00s)
+=== RUN   TestNewIssuerService
+--- PASS: TestNewIssuerService (0.00s)
+=== RUN   TestIssuerServiceSetClassicalKeyPair
+--- PASS: TestIssuerServiceSetClassicalKeyPair (0.00s)
+=== RUN   TestIssuerServiceHasClassicalKeyPair
+--- PASS: TestIssuerServiceHasClassicalKeyPair (0.00s)
+=== RUN   TestIssuerServiceRevocationList
+--- PASS: TestIssuerServiceRevocationList (0.00s)
+=== RUN   TestSerializeDeserializeMessage
+--- PASS: TestSerializeDeserializeMessage (0.00s)
+=== RUN   TestSerializeMessageNil
+--- PASS: TestSerializeMessageNil (0.00s)
+=== RUN   TestDeserializeMessageInvalid
+--- PASS: TestDeserializeMessageInvalid (0.00s)
+=== RUN   TestSerializeDeserializePseudonymSubmission
+--- PASS: TestSerializeDeserializePseudonymSubmission (0.00s)
+=== RUN   TestSerializeDeserializeZKProof
+--- PASS: TestSerializeDeserializeZKProof (0.00s)
+=== RUN   TestZKProofSerializedSizes
+    messages_serialization_test.go:189: Classical ZKProof total size: 1925 bytes
+    messages_serialization_test.go:190: Classical cred_proof size: 1261 bytes
+    messages_serialization_test.go:191: Classical deriv_proof size: 309 bytes
+    messages_serialization_test.go:192: Classical unique_proof size: 309 bytes
+--- PASS: TestZKProofSerializedSizes (0.01s)
+=== RUN   TestSerializeDeserializeSessionAnnouncement
+--- PASS: TestSerializeDeserializeSessionAnnouncement (0.00s)
+=== RUN   TestSerializeDeserializeAdmissionResponse
+--- PASS: TestSerializeDeserializeAdmissionResponse (0.00s)
+=== RUN   TestSerializeDeserializeResultQuery
+--- PASS: TestSerializeDeserializeResultQuery (0.00s)
+=== RUN   TestSerializeNilHandling
+--- PASS: TestSerializeNilHandling (0.00s)
+=== RUN   TestNewTransport
+--- PASS: TestNewTransport (0.00s)
+=== RUN   TestTransportStartStop
+--- PASS: TestTransportStartStop (0.23s)
+=== RUN   TestTransportStartTwice
+--- PASS: TestTransportStartTwice (0.10s)
+=== RUN   TestTransportRegisterHandler
+--- PASS: TestTransportRegisterHandler (0.20s)
+=== RUN   TestTransportSetBaseURL
+--- PASS: TestTransportSetBaseURL (0.00s)
+=== RUN   TestTransportSendMessage
+--- PASS: TestTransportSendMessage (0.21s)
+=== RUN   TestTransportHealthCheck
+--- PASS: TestTransportHealthCheck (0.21s)
+=== RUN   TestTransportSendPseudonymSubmission
+--- PASS: TestTransportSendPseudonymSubmission (0.21s)
+=== RUN   TestTransportNoHandler
+--- PASS: TestTransportNoHandler (0.21s)
+PASS
+ok      tsig/test/unit  1.480s
+=== RUN   TestIssueCredential
+--- PASS: TestIssueCredential (0.01s)
+=== RUN   TestVerifyCredential
+--- PASS: TestVerifyCredential (0.02s)
+=== RUN   TestCredentialExpiry
+--- PASS: TestCredentialExpiry (0.00s)
+=== RUN   TestRevocationList
+--- PASS: TestRevocationList (0.00s)
+=== RUN   TestRevocationSparseMerkleRoot
+--- PASS: TestRevocationSparseMerkleRoot (0.00s)
+=== RUN   TestRevocationSparseMerkleProofs
+--- PASS: TestRevocationSparseMerkleProofs (0.00s)
+=== RUN   TestRevocationSnapshotSignature
+--- PASS: TestRevocationSnapshotSignature (0.01s)
+=== RUN   TestEncryptDecryptCredential
+--- PASS: TestEncryptDecryptCredential (0.12s)
+PASS
+ok      tsig/test/unit/credential       0.189s
+=== RUN   TestBLS12381BasicOperations
+--- PASS: TestBLS12381BasicOperations (0.00s)
+=== RUN   TestPedersenCommitment
+--- PASS: TestPedersenCommitment (0.01s)
+=== RUN   TestCommitWithRandomness
+--- PASS: TestCommitWithRandomness (0.00s)
+=== RUN   TestDSTConstants
+=== RUN   TestDSTConstants/DST_TSIG_PSEUDONYM
+=== RUN   TestDSTConstants/DST_TSIG_KDF
+=== RUN   TestDSTConstants/DST_TSIG_HASH
+=== RUN   TestDSTConstants/DST_TSIG_CRED
+=== RUN   TestDSTConstants/DST_TSIG_REVOKE
+=== RUN   TestDSTConstants/DST_CHALLENGE_CRED
+=== RUN   TestDSTConstants/DST_CHALLENGE_DERIV
+=== RUN   TestDSTConstants/DST_CHALLENGE_UNIQUE
+=== RUN   TestDSTConstants/DST_MSG
+--- PASS: TestDSTConstants (0.00s)
+    --- PASS: TestDSTConstants/DST_TSIG_PSEUDONYM (0.00s)
+    --- PASS: TestDSTConstants/DST_TSIG_KDF (0.00s)
+    --- PASS: TestDSTConstants/DST_TSIG_HASH (0.00s)
+    --- PASS: TestDSTConstants/DST_TSIG_CRED (0.00s)
+    --- PASS: TestDSTConstants/DST_TSIG_REVOKE (0.00s)
+    --- PASS: TestDSTConstants/DST_CHALLENGE_CRED (0.00s)
+    --- PASS: TestDSTConstants/DST_CHALLENGE_DERIV (0.00s)
+    --- PASS: TestDSTConstants/DST_CHALLENGE_UNIQUE (0.00s)
+    --- PASS: TestDSTConstants/DST_MSG (0.00s)
+=== RUN   TestHashToScalar
+--- PASS: TestHashToScalar (0.00s)
+=== RUN   TestHashToG1
+--- PASS: TestHashToG1 (0.00s)
+=== RUN   TestHashToBytes
+--- PASS: TestHashToBytes (0.00s)
+=== RUN   TestPRF
+--- PASS: TestPRF (0.00s)
+=== RUN   TestHMACSHA256
+--- PASS: TestHMACSHA256 (0.00s)
+=== RUN   TestPSKeyPairGeneration
+--- PASS: TestPSKeyPairGeneration (0.00s)
+=== RUN   TestPSSignAndVerify
+--- PASS: TestPSSignAndVerify (0.01s)
+=== RUN   TestRandomizePSSignature
+--- PASS: TestRandomizePSSignature (0.00s)
+PASS
+ok      tsig/test/unit/crypto   0.055s
+=== RUN   TestDerivePseudonym
+--- PASS: TestDerivePseudonym (0.00s)
+=== RUN   TestPseudonymDeterminism
+--- PASS: TestPseudonymDeterminism (0.00s)
+=== RUN   TestPseudonymUnlinkability
+--- PASS: TestPseudonymUnlinkability (0.00s)
+=== RUN   TestPseudonymValidation
+--- PASS: TestPseudonymValidation (0.00s)
+=== RUN   TestPseudonymFromBytes
+--- PASS: TestPseudonymFromBytes (0.00s)
+=== RUN   TestPseudonymHashToG1Golden
+--- PASS: TestPseudonymHashToG1Golden (0.00s)
+PASS
+ok      tsig/test/unit/pseudonym        0.038s
+=== RUN   TestGenerateCredProof
+--- PASS: TestGenerateCredProof (0.02s)
+=== RUN   TestVerifyCredProof
+--- PASS: TestVerifyCredProof (0.02s)
+=== RUN   TestVerifyCredProofRejectsIdentitySigma1
+--- PASS: TestVerifyCredProofRejectsIdentitySigma1 (0.01s)
+=== RUN   TestVerifyCredProofRejectsContextMismatch
+--- PASS: TestVerifyCredProofRejectsContextMismatch (0.01s)
+=== RUN   TestGenerateDerivProof
+--- PASS: TestGenerateDerivProof (0.00s)
+=== RUN   TestVerifyDerivProof
+--- PASS: TestVerifyDerivProof (0.00s)
+=== RUN   TestDerivProofSoundness
+--- PASS: TestDerivProofSoundness (0.00s)
+=== RUN   TestGenerateNonRevProof_nilCredential
+--- PASS: TestGenerateNonRevProof_nilCredential (0.00s)
+=== RUN   TestGenerateNonRevProof_emptyRevocationList_nilProof
+--- PASS: TestGenerateNonRevProof_emptyRevocationList_nilProof (0.00s)
+=== RUN   TestVerifyNonRevProof_nilProof
+--- PASS: TestVerifyNonRevProof_nilProof (0.00s)
+=== RUN   TestVerifyNonRevProof_nilRevocationList
+--- PASS: TestVerifyNonRevProof_nilRevocationList (0.00s)
+=== RUN   TestVerifyZKProof_nonEmptyRevocationList_requiresNonRevProof
+--- PASS: TestVerifyZKProof_nonEmptyRevocationList_requiresNonRevProof (0.03s)
+=== RUN   TestVerifyZKProof_emptyRevocationList_skipsNonRev
+--- PASS: TestVerifyZKProof_emptyRevocationList_skipsNonRev (0.03s)
+=== RUN   TestNonRevProofClassical
+--- PASS: TestNonRevProofClassical (791.71s)
+=== RUN   TestNonRevProofWrongRoot
+--- PASS: TestNonRevProofWrongRoot (71.34s)
+=== RUN   TestNonRevProofEpochSaltMismatch
+--- PASS: TestNonRevProofEpochSaltMismatch (68.42s)
+=== RUN   TestNonRevProofEmptyList
+--- PASS: TestNonRevProofEmptyList (0.00s)
+=== RUN   TestNonRevProofReplayAttack
+--- PASS: TestNonRevProofReplayAttack (72.26s)
+=== RUN   TestGenerateChallenge
+--- PASS: TestGenerateChallenge (0.00s)
+=== RUN   TestGenerateChallengeWithEmptyInputs
+--- PASS: TestGenerateChallengeWithEmptyInputs (0.00s)
+=== RUN   TestGenerateChallengeWithNilCommitment
+--- PASS: TestGenerateChallengeWithNilCommitment (0.00s)
+=== RUN   TestGenerateChallengeConsistency
+--- PASS: TestGenerateChallengeConsistency (0.00s)
+=== RUN   TestGenerateChallengeWithDifferentDSTs
+--- PASS: TestGenerateChallengeWithDifferentDSTs (0.00s)
+=== RUN   TestGenerateChallengeWithKeyCommitment_Determinism
+--- PASS: TestGenerateChallengeWithKeyCommitment_Determinism (0.00s)
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_pid
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_commitPid
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_commitKey
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_keyCommitment
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_sessionID
+=== RUN   TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_DST_(UNIQUE)
+--- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_pid (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_commitPid (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_commitKey (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_keyCommitment (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_sessionID (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_InputSensitivity/different_DST_(UNIQUE) (0.00s)
+=== RUN   TestGenerateChallengeWithKeyCommitment_DSTIsolation
+--- PASS: TestGenerateChallengeWithKeyCommitment_DSTIsolation (0.00s)
+=== RUN   TestGenerateChallengeWithKeyCommitment_NilInputs
+=== RUN   TestGenerateChallengeWithKeyCommitment_NilInputs/nil_pid
+=== RUN   TestGenerateChallengeWithKeyCommitment_NilInputs/nil_commitPid
+=== RUN   TestGenerateChallengeWithKeyCommitment_NilInputs/nil_commitKey
+=== RUN   TestGenerateChallengeWithKeyCommitment_NilInputs/nil_keyCommitment
+--- PASS: TestGenerateChallengeWithKeyCommitment_NilInputs (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_NilInputs/nil_pid (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_NilInputs/nil_commitPid (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_NilInputs/nil_commitKey (0.00s)
+    --- PASS: TestGenerateChallengeWithKeyCommitment_NilInputs/nil_keyCommitment (0.00s)
+=== RUN   TestGenerateChallengeWithKeyCommitment_SessionIDLengthPrefix
+--- PASS: TestGenerateChallengeWithKeyCommitment_SessionIDLengthPrefix (0.00s)
+=== RUN   TestGenerateUniqueProof
+--- PASS: TestGenerateUniqueProof (0.00s)
+=== RUN   TestVerifyUniqueProof
+--- PASS: TestVerifyUniqueProof (0.00s)
+=== RUN   TestUniqueProofSoundness
+--- PASS: TestUniqueProofSoundness (0.00s)
+PASS
+ok      tsig/test/unit/zkproof  1007.247s
+      Status: OK — all unit packages reported success.
+
+  (2) Integration tests — packages under test/integration/
+      — streaming go test
+
+=== RUN   TestAdmissionWithEmptyRevocationList
+--- PASS: TestAdmissionWithEmptyRevocationList (0.04s)
+=== RUN   TestDistributeResult
+--- PASS: TestDistributeResult (0.00s)
+=== RUN   TestDistributeResultValidation
+--- PASS: TestDistributeResultValidation (0.00s)
+=== RUN   TestGetResultRecipients
+--- PASS: TestGetResultRecipients (0.00s)
+=== RUN   TestDistributionResultValidation
+--- PASS: TestDistributionResultValidation (0.00s)
+=== RUN   TestRetryFailedDistributions
+--- PASS: TestRetryFailedDistributions (0.00s)
+=== RUN   TestGetDistributionErrors
+--- PASS: TestGetDistributionErrors (0.00s)
+=== RUN   TestHasDistributionFailures
+--- PASS: TestHasDistributionFailures (0.00s)
+=== RUN   TestFROSTWiringEndToEnd
+    frost_e2e_test.go:117: FROST signature produced: R=925e8044bbab06c6... Z=f81633d6c28603a9... GPK=6a62d07551b87515...
+--- PASS: TestFROSTWiringEndToEnd (0.01s)
+=== RUN   TestHandlePseudonymSubmission
+--- PASS: TestHandlePseudonymSubmission (0.03s)
+=== RUN   TestHandleInputSubmission
+--- PASS: TestHandleInputSubmission (0.00s)
+=== RUN   TestHandleSessionAnnouncement
+--- PASS: TestHandleSessionAnnouncement (0.00s)
+=== RUN   TestHandleCredentialRequest
+--- PASS: TestHandleCredentialRequest (0.00s)
+=== RUN   TestRegisterAllHandlers
+--- PASS: TestRegisterAllHandlers (0.01s)
+=== RUN   TestHandleInvalidMessage
+--- PASS: TestHandleInvalidMessage (0.00s)
+=== RUN   TestAdmissionRejectsRevokedCredential
+--- PASS: TestAdmissionRejectsRevokedCredential (804.72s)
+=== RUN   TestRevocationListUpdates
+--- PASS: TestRevocationListUpdates (0.03s)
+=== RUN   TestMultipleRevocationScenarios
+--- PASS: TestMultipleRevocationScenarios (141.87s)
+PASS
+ok      tsig/test/integration   949.778s
+      Status: OK — all integration packages reported success.
+
+  Integration tests (grouped by theme):
+      [OK]     Distribution  pass 6  fail 0  skip 0  (total 6)
+      [OK]     Handlers      pass 6  fail 0  skip 0  (total 6)
+      [OK]     Revocation    pass 4  fail 0  skip 0  (total 4)
+
+────────────────────────────────────────────────────────
+  Summary
+────────────────────────────────────────────────────────
+  Total test runs (subtests included in counts): 132
+  Passed:  132
+  Failed:  0
+  Skipped: 0
+
+  Result: OK — all executed tests passed.
+
+────────────────────────────────────────────────────────
+  Next: make build  |  make all-validate  (benchmarks + CSVs)
+────────────────────────────────────────────────────────
+
+it_lab@DESKTOP-52QSE1E:/mnt/e/Dummy_A/Anonymous Threshold Signing Protocol$

@@ -10,8 +10,8 @@ import (
 	"os"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
 )
 
 var (
@@ -74,7 +74,7 @@ func issueCredential() error {
 	// Issue credential
 	attributesBytes := []byte(*attributes)
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix() // 1 year expiry
-	cred, err := credential.IssueCredential(keyPair, []byte(*userID), attributesBytes, expiryTime)
+	cred, err := credential.IssueCredential(keyPair, []byte(*userID), attributesBytes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		return fmt.Errorf("failed to issue credential: %w", err)
 	}
@@ -152,8 +152,14 @@ func generateKeys() error {
 		return fmt.Errorf("failed to serialize public key Y: %w", err)
 	}
 
-	privateXBytes := classical.ScalarToBytes(keyPair.PrivateX)
-	privateYBytes := classical.ScalarToBytes(keyPair.PrivateY)
+	privateXBytes, err := classical.ScalarToBytes(keyPair.PrivateX)
+	if err != nil {
+		return fmt.Errorf("failed to serialize private X: %w", err)
+	}
+	privateYBytes, err := classical.ScalarToBytes(keyPair.PrivateY)
+	if err != nil {
+		return fmt.Errorf("failed to serialize private Y: %w", err)
+	}
 
 	keyData := map[string]interface{}{
 		"version":   "1.0",
@@ -344,8 +350,14 @@ func saveKeyPair(filename string, keyPair *classical.PSKeyPair) error {
 		return fmt.Errorf("failed to serialize public key Y: %w", err)
 	}
 
-	privateXBytes := classical.ScalarToBytes(keyPair.PrivateX)
-	privateYBytes := classical.ScalarToBytes(keyPair.PrivateY)
+	privateXBytes, err := classical.ScalarToBytes(keyPair.PrivateX)
+	if err != nil {
+		return fmt.Errorf("failed to serialize private X: %w", err)
+	}
+	privateYBytes, err := classical.ScalarToBytes(keyPair.PrivateY)
+	if err != nil {
+		return fmt.Errorf("failed to serialize private Y: %w", err)
+	}
 
 	keyData := map[string]interface{}{
 		"version":    "1.0",

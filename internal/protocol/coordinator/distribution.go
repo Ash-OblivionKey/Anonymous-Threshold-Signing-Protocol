@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -8,16 +9,15 @@ import (
 	"log"
 	"time"
 
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/mpc"
-	"umpc/internal/protocol/transport"
+	"tsig/internal/protocol/messages"
+	"tsig/internal/protocol/transport"
 )
 
 // ============================================================================
 // DISTRIBUTION LOGIC
 // ============================================================================
 
-// DistributeResult distributes MPC result to all participants in a session
+// DistributeResult distributes a signing result to all participants in a session
 // Enhanced with verification, delivery tracking, and error handling
 func DistributeResult(result *messages.ResultDistribution, session *Session) (*DistributionResult, error) {
 	if result == nil {
@@ -50,14 +50,15 @@ func DistributeResult(result *messages.ResultDistribution, session *Session) (*D
 			participantCount, session.MinParticipants)
 	}
 
-	// Verify participant count matches
-	if result.ParticipantCount != participantCount {
-		return nil, fmt.Errorf("participant count mismatch: result has %d, session has %d",
-			result.ParticipantCount, participantCount)
+	// Result.ParticipantCount is the threshold coalition size (t) used for signing,
+	// not necessarily equal to admitted headcount when MaxParticipants > MinParticipants.
+	if result.ParticipantCount != session.MinParticipants {
+		return nil, fmt.Errorf("participant count mismatch: result has %d, session threshold is %d",
+			result.ParticipantCount, session.MinParticipants)
 	}
 
 	// Verify result authenticity
-	if err := verifyResultAuthenticity(result, session); err != nil {
+	if err := verifyResultAuthenticity(result); err != nil {
 		return nil, fmt.Errorf("result authenticity verification failed: %w", err)
 	}
 
@@ -75,12 +76,11 @@ func DistributeResult(result *messages.ResultDistribution, session *Session) (*D
 	records := make([]DistributionRecord, len(recipients))
 	for i, recipient := range recipients {
 		records[i] = DistributionRecord{
-			PseudonymBytes:    recipient.PseudonymBytes,
-			CryptographicMode: recipient.CryptographicMode,
-			CallbackURL:       recipient.CallbackURL,
-			Status:            DistributionStatusPending,
-			Attempts:          0,
-			LastAttempt:       time.Time{},
+			PseudonymBytes: recipient.PseudonymBytes,
+			CallbackURL:    recipient.CallbackURL,
+			Status:         DistributionStatusPending,
+			Attempts:       0,
+			LastAttempt:    time.Time{},
 		}
 	}
 
@@ -138,48 +138,18 @@ func verifySessionIDMatch(resultSessionID, sessionSessionID []byte) error {
 	return nil
 }
 
-// verifyResultAuthenticity verifies the authenticity of the result
-func verifyResultAuthenticity(result *messages.ResultDistribution, session *Session) error {
-	// Verify result hash if provided
-	if len(result.VerificationHash) > 0 {
-		verification := &mpc.ResultVerification{
-			ResultHash:       [32]byte{},
-			ParticipantCount: result.ParticipantCount,
-			SessionID:        result.SessionID,
-		}
-		copy(verification.ResultHash[:], result.VerificationHash)
-
-		// Determine MPC function
-		mpcFunc := mpc.MPCFunctionSum
-		if result.MPCFunction != "" {
-			if validatedFunc, err := mpc.ValidateMPCFunction(result.MPCFunction); err == nil {
-				mpcFunc = validatedFunc
-			}
-		}
-		verification.MPCFunction = mpcFunc
-
-		if err := mpc.VerifyResult(result.Result, verification); err != nil {
-			return fmt.Errorf("result hash verification failed: %w", err)
-		}
-	} else {
-		// If no verification hash provided, create one and verify
-		mpcFunc := mpc.MPCFunctionSum
-		if result.MPCFunction != "" {
-			if validatedFunc, err := mpc.ValidateMPCFunction(result.MPCFunction); err == nil {
-				mpcFunc = validatedFunc
-			}
-		}
-
-		verification, err := mpc.CreateResultVerification(result.Result, result.ParticipantCount, result.SessionID, mpcFunc)
-		if err != nil {
-			return fmt.Errorf("failed to create result verification: %w", err)
-		}
-
-		if err := mpc.VerifyResult(result.Result, verification); err != nil {
-			return fmt.Errorf("result verification failed: %w", err)
-		}
+// verifyResultAuthenticity checks optional integrity data on distributed results.
+func verifyResultAuthenticity(result *messages.ResultDistribution) error {
+	if len(result.VerificationHash) == 0 {
+		return nil
 	}
-
+	if len(result.VerificationHash) != 32 {
+		return errors.New("verification hash must be 32 bytes when set")
+	}
+	sum := sha256.Sum256(result.Result)
+	if subtle.ConstantTimeCompare(sum[:], result.VerificationHash) != 1 {
+		return errors.New("verification hash does not match result payload")
+	}
 	return nil
 }
 
@@ -187,7 +157,7 @@ func verifyResultAuthenticity(result *messages.ResultDistribution, session *Sess
 // If the participant registered a CallbackURL, the result is pushed to that
 // endpoint via the transport layer. Otherwise delivery is poll-based: the
 // result is available through HandleResultQuery (stored in session.LastResult
-// by ExecuteMPC before this function is called).
+// after distributed FROST completes in FinalizeDistributedFROSTSigning).
 func distributeToParticipant(result *messages.ResultDistribution, record *DistributionRecord) error {
 	if record.PseudonymBytes == [48]byte{} {
 		return errors.New("invalid pseudonym bytes")
@@ -239,18 +209,9 @@ func pushResultToParticipant(result *messages.ResultDistribution, callbackURL st
 	return nil
 }
 
-// min returns the minimum of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // RecipientInfo contains recipient pseudonym information for result distribution
 type RecipientInfo struct {
-	PseudonymBytes    [48]byte
-	CryptographicMode messages.CryptographicMode
+	PseudonymBytes [48]byte
 	// CallbackURL is copied from Participant.CallbackURL; may be empty.
 	CallbackURL string
 }
@@ -271,8 +232,7 @@ func GetResultRecipients(session *Session) ([]RecipientInfo, error) {
 			continue
 		}
 		recipient := RecipientInfo{
-			CryptographicMode: messages.CryptographicModeClassical,
-			CallbackURL:       p.CallbackURL,
+			CallbackURL: p.CallbackURL,
 		}
 		copy(recipient.PseudonymBytes[:], pidBytes)
 		recipients = append(recipients, recipient)

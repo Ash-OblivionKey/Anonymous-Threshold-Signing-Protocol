@@ -93,5 +93,8 @@ var (
 	// Distribution errors
 	ErrNoRecipients      = errors.New("no recipients to distribute result to")
 	ErrDistributionFailed = errors.New("distribution failed")
+
+	// Legacy MessageTypeInputSubmission path (coordinator-side FROST) removed; use /frost/* + participate.
+	ErrInputSubmissionDeprecated = errors.New("input submission removed: use signer participate and coordinator /frost/* endpoints for distributed FROST")
 )
 

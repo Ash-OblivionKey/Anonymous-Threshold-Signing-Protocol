@@ -3,8 +3,8 @@ package credential_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
 )
 
 // TestRevocationList tests revocation list operations

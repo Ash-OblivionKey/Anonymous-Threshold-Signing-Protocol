@@ -1,24 +1,20 @@
 package zkproof_test
 
 import (
-	"os"
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/zkproof"
 )
 
 func TestNonRevProofClassical(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -73,15 +69,12 @@ func TestNonRevProofClassical(t *testing.T) {
 
 // TestNonRevProofWrongRoot tests that wrong Merkle root detection works
 func TestNonRevProofWrongRoot(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -116,15 +109,12 @@ func TestNonRevProofWrongRoot(t *testing.T) {
 
 // TestNonRevProofEpochSaltMismatch tests epoch salt validation
 func TestNonRevProofEpochSaltMismatch(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -160,17 +150,14 @@ func TestNonRevProofEpochSaltMismatch(t *testing.T) {
 	}
 }
 
-// TestNonRevProofEmptyList tests behavior with empty revocation list
+// TestNonRevProofEmptyList tests behavior with empty revocation list (no Groth16 — list size 0).
 func TestNonRevProofEmptyList(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -196,15 +183,12 @@ func TestNonRevProofEmptyList(t *testing.T) {
 
 // TestNonRevProofReplayAttack tests that old proofs cannot be replayed
 func TestNonRevProofReplayAttack(t *testing.T) {
-	if os.Getenv("UMPC_RUN_SLOW_ZK") != "1" {
-		t.Skip("Skipping slow Groth16 non-revocation test; set UMPC_RUN_SLOW_ZK=1 to enable")
-	}
 	issuerKeyPair, err := classical.GeneratePSKeyPair()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}

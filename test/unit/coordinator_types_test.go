@@ -3,8 +3,8 @@ package unit_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/protocol/coordinator"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/protocol/coordinator"
 )
 
 // TestNewIssuerService tests IssuerService creation
@@ -52,7 +52,10 @@ func TestIssuerServiceHasClassicalKeyPair(t *testing.T) {
 	}
 
 	// Set key pair
-	keyPair, _ := classical.GeneratePSKeyPair()
+	keyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair: %v", err)
+	}
 	service.SetClassicalKeyPair(keyPair)
 
 	// Should be true after setting

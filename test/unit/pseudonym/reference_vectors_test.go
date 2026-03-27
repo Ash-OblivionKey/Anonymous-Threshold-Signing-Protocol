@@ -4,11 +4,11 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
-// Golden vectors from docs/test-vectors.md (scripts/generate-pseudonym-vectors).
+// Golden vectors from scripts/generate-pseudonym-vectors (deterministic reference).
 func TestPseudonymHashToG1Golden(t *testing.T) {
 	kHex := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	kBytes, err := hex.DecodeString(kHex)
@@ -20,8 +20,8 @@ func TestPseudonymHashToG1Golden(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sid := []byte("UMPC_REF_VECTOR_SESSION_v1")
-	hSid, err := classical.HashToG1(sid, []byte(common.DST_UMPC_PSEUDONYM))
+	sid := []byte("TSIG_REF_VECTOR_SESSION_v1")
+	hSid, err := classical.HashToG1(sid, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,13 +29,22 @@ func TestPseudonymHashToG1Golden(t *testing.T) {
 	kG1 := classical.ScalarMult(k, g1)
 	pid := classical.ScalarMult(k, hSid)
 
-	wantHSid := "8eda351fc01d52559d3e28d2f789f0f0dc2a9562a36fd1de09720c7aafaa27b3ed1dd734d555e7f86288f06d162859c0"
+	wantHSid := "8a6a045ebbe0cb809097f0daf1cac9bea4a6ea47093934ad6c43d90726d4a9e09a0678e061b8afa9d874abbb9dfa3608"
 	wantK := "96a20bb9485ff6d8950955a629e8043a43775968ac133eb7b19c5f0389a2253676abdd6c86c7b68d38a1b7f6af8650e7"
-	wantPid := "93896f90531ab04207adca2a8392c2d278ab8a3305c193c6f6c8deaf64e9d43c54b660115b6540b22185bf7f27720c7c"
+	wantPid := "ad703983fdd59523db80797e44da262e7f06f2230a1971e548ef9b7c48cd3be8d1e9d9a62c4a86aef8edd798df50c611"
 
-	gotHSid, _ := classical.G1ToBytes(hSid)
-	gotK, _ := classical.G1ToBytes(kG1)
-	gotPid, _ := classical.G1ToBytes(pid)
+	gotHSid, err := classical.G1ToBytes(hSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotK, err := classical.G1ToBytes(kG1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPid, err := classical.G1ToBytes(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if hex.EncodeToString(gotHSid) != wantHSid {
 		t.Fatalf("H_sid mismatch")

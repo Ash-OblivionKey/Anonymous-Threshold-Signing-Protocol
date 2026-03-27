@@ -6,9 +6,9 @@ import (
 	"errors"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/zkproof"
 )
 
 // ============================================================================
@@ -39,8 +39,8 @@ func VerifyAdmissionRequest(req *AdmissionRequest, session *Session, issuerKeyPa
 		return earlyCheck, nil
 	}
 
-	// Step 5: Verify ZK proofs
-	if err := verifyZKProofs(req, issuerKeyPair); err != nil {
+	// Step 5: Verify ZK proofs (includes non-revocation when the list is non-empty)
+	if err := verifyZKProofs(req, issuerKeyPair, session); err != nil {
 		return &AdmissionResponse{
 			Accepted: false,
 			Reason:   err.Error(),
@@ -55,15 +55,7 @@ func VerifyAdmissionRequest(req *AdmissionRequest, session *Session, issuerKeyPa
 		}, nil
 	}
 
-	// Step 7: Verify non-revocation if revocation list is populated
-	if err := verifyNonRevocation(req.ZKProof, session.RevocationList); err != nil {
-		return &AdmissionResponse{
-			Accepted: false,
-			Reason:   err.Error(),
-		}, nil
-	}
-
-	// Step 8: All checks passed - admit participant
+	// Step 7: All checks passed - admit participant
 	return admitParticipant(session, req)
 }
 
@@ -128,9 +120,8 @@ func performEarlyValidationCheck(session *Session, pseudonymBytes [48]byte) *Adm
 	return nil // All early checks passed
 }
 
-// verifyZKProofs verifies all ZK proofs in the admission request
-func verifyZKProofs(req *AdmissionRequest, issuerKeyPair *classical.PSKeyPair) error {
-	// Check for nil ZKProof before type assertion to prevent nil pointer dereference
+// verifyZKProofs verifies the full proof bundle via zkproof.VerifyZKProof.
+func verifyZKProofs(req *AdmissionRequest, issuerKeyPair *classical.PSKeyPair, session *Session) error {
 	if req.ZKProof == nil {
 		return errors.New("ZK proof is nil")
 	}
@@ -139,51 +130,17 @@ func verifyZKProofs(req *AdmissionRequest, issuerKeyPair *classical.PSKeyPair) e
 	if !ok {
 		return errors.New("invalid ZK proof type")
 	}
-
-	// Additional nil check after type assertion (defensive programming)
 	if zkProof == nil {
 		return errors.New("ZK proof is nil after type assertion")
 	}
 
-	// Verify π_cred (credential possession)
-	validCred, err := zkproof.VerifyCredProof(&zkProof.CredProof, req.Pseudonym, issuerKeyPair, req.SessionID, req.Attributes, req.ExpiryTime)
-	if err != nil || !validCred {
-		return errors.New("credential proof verification failed")
-	}
-
-	// Ensure key commitment is consistent across proofs
-	if zkProof.CredProof.KeyCommitment == nil || zkProof.DerivProof.KeyCommitment == nil || zkProof.UniqueProof.KeyCommitment == nil {
-		return errors.New("missing key commitment in proof bundle")
-	}
-	credKeyBytes, err := classical.G1ToBytes(zkProof.CredProof.KeyCommitment)
+	okVerify, err := zkproof.VerifyZKProof(zkProof, req.Pseudonym, issuerKeyPair, session.RevocationList, req.SessionID, req.Attributes, req.ExpiryTime)
 	if err != nil {
-		return errors.New("invalid key commitment in credential proof")
+		return err
 	}
-	derivKeyBytes, err := classical.G1ToBytes(zkProof.DerivProof.KeyCommitment)
-	if err != nil {
-		return errors.New("invalid key commitment in derivation proof")
+	if !okVerify {
+		return errors.New("ZK proof verification failed")
 	}
-	uniqueKeyBytes, err := classical.G1ToBytes(zkProof.UniqueProof.KeyCommitment)
-	if err != nil {
-		return errors.New("invalid key commitment in uniqueness proof")
-	}
-	if subtle.ConstantTimeCompare(credKeyBytes, derivKeyBytes) != 1 ||
-		subtle.ConstantTimeCompare(credKeyBytes, uniqueKeyBytes) != 1 {
-		return errors.New("key commitment mismatch across proofs")
-	}
-
-	// Verify π_deriv (correct derivation)
-	validDeriv, err := zkproof.VerifyDerivProof(&zkProof.DerivProof, req.Pseudonym, req.SessionID)
-	if err != nil || !validDeriv {
-		return errors.New("derivation proof verification failed")
-	}
-
-	// Verify π_unique (uniqueness)
-	validUnique, err := zkproof.VerifyUniqueProof(&zkProof.UniqueProof, req.Pseudonym, req.SessionID)
-	if err != nil || !validUnique {
-		return errors.New("uniqueness proof verification failed")
-	}
-
 	return nil
 }
 
@@ -191,41 +148,30 @@ func validateAdmissionClaims(session *Session, attributes []byte, expiryTime int
 	if expiryTime > 0 && time.Now().Unix() > expiryTime {
 		return errors.New("credential has expired")
 	}
-	if len(session.RequiredAttributes) > 0 && !bytes.Equal(attributes, session.RequiredAttributes) {
-		return errors.New("credential attributes not authorized for this session")
-	}
-	return nil
-}
-
-// verifyNonRevocation verifies the non-revocation proof if a revocation list is provided.
-func verifyNonRevocation(zkProofValue interface{}, revocationList *credential.RevocationList) error {
-	if revocationList == nil || revocationList.Size() == 0 {
-		return nil
-	}
-
-	if zkProofValue == nil {
-		return errors.New("missing non-revocation proof")
-	}
-	zkProof, ok := zkProofValue.(*zkproof.ZKProof)
-	if !ok || zkProof == nil {
-		return errors.New("invalid ZK proof type for non-revocation")
-	}
-	if zkProof.NonRevProof == nil {
-		return errors.New("missing non-revocation proof")
-	}
-
-	valid, err := zkproof.VerifyNonRevProof(zkProof.NonRevProof, zkProof.CredProof.KeyCommitment, revocationList)
-	if err != nil {
-		return err
-	}
-	if !valid {
-		return errors.New("non-revocation proof verification failed")
+	if len(session.RequiredAttributes) > 0 {
+		// Strip the 36-byte policy prefix (KeyShareIndex + SigningGroupID) added by
+		// EncodePolicyAttrs before comparing to RequiredAttributes, which stores bare
+		// application attributes. If the prefix is absent (legacy credential), fall
+		// back to the raw bytes so the comparison still works.
+		_, _, appAttrs, ok := credential.DecodePolicyAttrs(attributes)
+		if !ok {
+			appAttrs = attributes
+		}
+		if !bytes.Equal(appAttrs, session.RequiredAttributes) {
+			return errors.New("credential attributes not authorized for this session")
+		}
 	}
 	return nil
 }
 
 // admitParticipant adds the participant to the session and returns the admission response
 func admitParticipant(session *Session, req *AdmissionRequest) (*AdmissionResponse, error) {
+	// Extract SigningGroupID from policy-prefixed attributes (zero for legacy credentials).
+	var signingGroupID [32]byte
+	if _, gid, _, ok := credential.DecodePolicyAttrs(req.Attributes); ok {
+		signingGroupID = gid
+	}
+
 	// Create participant record
 	participant := &Participant{
 		Pseudonym:      req.Pseudonym,
@@ -233,18 +179,13 @@ func admitParticipant(session *Session, req *AdmissionRequest) (*AdmissionRespon
 		AdmittedAt:     time.Now(),
 		ZKProof:        req.ZKProof,
 		Verified:       true,
+		SigningGroupID: signingGroupID,
 	}
 
 	// CRITICAL: AddParticipant performs ALL checks atomically under lock to prevent race conditions.
 	// Even though we did early checks above, this is the authoritative check that prevents TOCTOU races.
 	// If state changed between the early check and now, AddParticipant() will reject appropriately.
 	err := session.AddParticipant(req.PseudonymBytes, participant)
-
-	// Read final state with lock for response
-	session.ParticipantMutex.RLock()
-	participantCountAfter := len(session.Participants)
-	finalStatus := session.Status
-	session.ParticipantMutex.RUnlock()
 
 	if err != nil {
 		return &AdmissionResponse{
@@ -253,7 +194,26 @@ func admitParticipant(session *Session, req *AdmissionRequest) (*AdmissionRespon
 		}, nil
 	}
 
-	// Return response with final state (already captured above with lock)
+	session.ParticipantMutex.RLock()
+	participantCountAfter := len(session.Participants)
+	session.ParticipantMutex.RUnlock()
+
+	// Threshold reached: generate FROST key material for distributed signing.
+	if participantCountAfter == session.MinParticipants {
+		if err := PrepareFROSTKeys(session, session.MinParticipants); err != nil {
+			session.RemoveParticipant(req.PseudonymBytes)
+			return &AdmissionResponse{
+				Accepted: false,
+				Reason:   err.Error(),
+			}, nil
+		}
+	}
+
+	session.ParticipantMutex.RLock()
+	finalStatus := session.Status
+	participantCountAfter = len(session.Participants)
+	session.ParticipantMutex.RUnlock()
+
 	return &AdmissionResponse{
 		Accepted:            true,
 		Reason:              "admitted",

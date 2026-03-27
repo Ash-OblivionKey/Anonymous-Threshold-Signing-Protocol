@@ -1,5 +1,5 @@
 // Package pseudonym provides pseudonym generation and derivation functionality
-// for both classical and post-quantum cryptographic modes.
+// for the classical cryptographic mode (BLS12-381).
 // Pseudonyms enable participant unlinkability across MPC sessions.
 package pseudonym
 
@@ -10,9 +10,8 @@ import (
 
 	"github.com/cloudflare/circl/ecc/bls12381"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/core/crypto/common"
-	"umpc/internal/protocol/mpc"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 )
 
 // ============================================================================
@@ -28,7 +27,14 @@ type Pseudonym struct {
 	// SessionID is the session identifier (variable length, 1-256 bytes)
 	SessionID []byte
 
-	// Timestamp is Unix timestamp of generation (nanoseconds precision)
+	// Timestamp is the Unix nanosecond timestamp recorded at derivation time.
+	//
+	// WARNING: Timestamp is NOT bound in any zero-knowledge proof (π_deriv,
+	// π_unique, π_cred). It is local metadata only — it is not authenticated
+	// and must NOT be used for freshness/replay-prevention decisions.
+	// An adversary can trivially forge or reuse a pseudonym with any Timestamp.
+	// Replay prevention must be implemented at the session or protocol layer
+	// (e.g. coordinator-side duplicate-pseudonym detection per session).
 	Timestamp int64
 }
 
@@ -38,7 +44,7 @@ type DerivationData struct {
 	// KDerived is the derived scalar: k_derived = k_i
 	KDerived *bls12381.Scalar
 
-	// HSid is the session-specific G1 point: H_sid = HashToG1(msg=sid, DST=DST_UMPC_PSEUDONYM) per RFC 9380
+	// HSid is the session-specific G1 point: H_sid = HashToG1(msg=sid, DST=DST_TSIG_PSEUDONYM) per RFC 9380
 	HSid *bls12381.G1
 
 	// Pseudonym is the final pseudonym point
@@ -55,13 +61,13 @@ type DerivationData struct {
 // in π_cred / π_deriv / π_unique (single discrete-log Schnorr statements). Session
 // unlinkability comes from H_sid = HashToG1(sessionID, DST), which varies per session.
 //
-//	pid_{i,sid} = k_i · HashToG1(sessionID, DST_UMPC_PSEUDONYM)
+//	pid_{i,sid} = k_i · HashToG1(sessionID, DST_TSIG_PSEUDONYM)
 func DerivePseudonym(secretKey [32]byte, sessionID []byte) (*Pseudonym, *DerivationData, error) {
 	if len(sessionID) == 0 {
 		return nil, nil, errors.New("session ID cannot be empty")
 	}
-	if len(sessionID) > mpc.MaxSessionIDSize {
-		return nil, nil, fmt.Errorf("session ID too long (max %d bytes)", mpc.MaxSessionIDSize)
+	if len(sessionID) > common.MaxSessionIDSize {
+		return nil, nil, fmt.Errorf("session ID too long (max %d bytes)", common.MaxSessionIDSize)
 	}
 
 	kDerived, err := classical.ScalarFromBytes(secretKey[:])
@@ -69,7 +75,7 @@ func DerivePseudonym(secretKey [32]byte, sessionID []byte) (*Pseudonym, *Derivat
 		return nil, nil, fmt.Errorf("invalid credential secret key: %w", err)
 	}
 
-	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_UMPC_PSEUDONYM))
+	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,7 +129,7 @@ func ValidatePseudonym(pid *Pseudonym) bool {
 		return false
 	}
 
-	if len(pid.SessionID) == 0 || len(pid.SessionID) > mpc.MaxSessionIDSize {
+	if len(pid.SessionID) == 0 || len(pid.SessionID) > common.MaxSessionIDSize {
 		return false
 	}
 

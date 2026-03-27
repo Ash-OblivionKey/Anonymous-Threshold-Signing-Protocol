@@ -3,10 +3,11 @@ package unit_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
-	"umpc/internal/protocol"
+	"tsig/internal/protocol"
 )
 
 // TestNewTransport tests creating a new transport instance
@@ -163,6 +164,8 @@ func TestTransportSendMessage(t *testing.T) {
 		t.Fatal("Server port should be set")
 	}
 
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+
 	// Create test message
 	msg := &protocol.Message{
 		Type:      protocol.MessageTypePseudonymSubmission,
@@ -171,19 +174,15 @@ func TestTransportSendMessage(t *testing.T) {
 		Timestamp: time.Now().UnixNano(),
 	}
 
-	// Send message
-	url := "http://localhost"
-	responseMsg, err := transport.SendMessage(url+"/message", msg)
+	responseMsg, err := transport.SendMessage(baseURL+"/message", msg)
 	if err != nil {
-		// This might fail if server isn't fully ready, which is okay for unit test
-		t.Logf("SendMessage failed (expected if server not ready): %v", err)
-	} else {
-		if responseMsg == nil {
-			t.Error("Response message should not be nil")
-		}
-		if responseMsg.Type != protocol.MessageTypeAdmissionResponse {
-			t.Errorf("Expected response type %d, got %d", protocol.MessageTypeAdmissionResponse, responseMsg.Type)
-		}
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if responseMsg == nil {
+		t.Fatal("Response message should not be nil")
+	}
+	if responseMsg.Type != protocol.MessageTypeAdmissionResponse {
+		t.Fatalf("Expected response type %d, got %d", protocol.MessageTypeAdmissionResponse, responseMsg.Type)
 	}
 
 	// Cleanup
@@ -229,7 +228,10 @@ func TestTransportSendPseudonymSubmission(t *testing.T) {
 			CurrentParticipants: 1,
 		}
 
-		respData, _ := json.Marshal(admissionResp)
+		respData, err := json.Marshal(admissionResp)
+		if err != nil {
+			return nil, err
+		}
 
 		return &protocol.Message{
 			Type:      protocol.MessageTypeAdmissionResponse,
@@ -270,7 +272,12 @@ func TestTransportNoHandler(t *testing.T) {
 	// Wait for server to start
 	time.Sleep(200 * time.Millisecond)
 
-	// Create test message
+	port := transport.GetPort()
+	if port == 0 {
+		t.Fatal("Server port should be set")
+	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+
 	msg := &protocol.Message{
 		Type:      protocol.MessageTypePseudonymSubmission,
 		SessionID: []byte("test_session"),
@@ -278,17 +285,13 @@ func TestTransportNoHandler(t *testing.T) {
 		Timestamp: time.Now().UnixNano(),
 	}
 
-	// Send message - should get error response
-	url := "http://localhost"
-	responseMsg, err := transport.SendMessage(url+"/message", msg)
-	if err != nil {
-		// Expected if server not ready
-		t.Logf("SendMessage failed (expected if server not ready): %v", err)
-	} else {
-		// Should get error message
-		if responseMsg != nil && responseMsg.Type != protocol.MessageTypeError {
-			t.Error("Expected error message when no handler registered")
-		}
+	// No handler: server responds with HTTP 400 + JSON body; SendMessage returns non-200 as error.
+	responseMsg, err := transport.SendMessage(baseURL+"/message", msg)
+	if err == nil {
+		t.Fatalf("expected error for missing handler, got response type %d", responseMsg.Type)
+	}
+	if !strings.Contains(err.Error(), "400") {
+		t.Fatalf("expected HTTP 400 when no handler registered, got: %v", err)
 	}
 
 	// Cleanup

@@ -1,17 +1,17 @@
 // Package protocol provides a compatibility facade that re-exports protocol
 // subpackages (messages, transport, coordinator) so existing tests and callers
-// that import "umpc/internal/protocol" continue to work.
+// that import "tsig/internal/protocol" continue to work.
 package protocol
 
 // Compatibility facade that re-exports the protocol subpackages (messages, transport, coordinator)
-// so existing tests and callers that import "umpc/internal/protocol" continue to work.
+// so existing tests and callers that import "tsig/internal/protocol" continue to work.
 
 import (
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol/coordinator"
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/transport"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol/coordinator"
+	"tsig/internal/protocol/messages"
+	"tsig/internal/protocol/transport"
 )
 
 // --- Message layer (delegates to messages package) ---
@@ -30,12 +30,6 @@ const (
 	MessageTypeExecuteMPC          = messages.MessageTypeExecuteMPC
 	MessageTypeError               = messages.MessageTypeError
 	MessageTypeResultQuery         = messages.MessageTypeResultQuery
-)
-
-type CryptographicMode = messages.CryptographicMode
-
-const (
-	CryptographicModeClassical = messages.CryptographicModeClassical
 )
 
 type SessionAnnouncement = messages.SessionAnnouncement

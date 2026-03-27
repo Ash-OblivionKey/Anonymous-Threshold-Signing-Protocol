@@ -2,14 +2,19 @@ package coordinator
 
 import (
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"sort"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/protocol/messages"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/protocol/frost"
+	"tsig/internal/protocol/messages"
 )
 
 // ============================================================================
@@ -19,9 +24,8 @@ import (
 // NewMessageHandlers creates a new message handlers instance
 func NewMessageHandlers(flow *ProtocolFlow) *MessageHandlers {
 	return &MessageHandlers{
-		Flow:        flow,
-		Issuer:      &IssuerService{},
-		RelayRouter: NewRelayRouter(),
+		Flow:   flow,
+		Issuer: &IssuerService{},
 	}
 }
 
@@ -190,25 +194,15 @@ func (h *MessageHandlers) HandleSessionAnnouncement(msg *messages.Message) (*mes
 		deadline = ann.Deadline
 	}
 
-	// Get cryptographic mode from flow (default to classical)
-	cryptoMode := h.Flow.CryptographicMode
-	if cryptoMode == 0 {
-		cryptoMode = messages.CryptographicModeClassical
-	}
-
-	err = h.Flow.InitializeSessionWithModeAndDeadline(
+	err = h.Flow.InitializeSessionWithDeadline(
 		sessionID,
 		ann.MinParticipants,
 		ann.MaxParticipants,
 		ann.MPCFunction,
-		cryptoMode,
 		deadline,
 	)
 	if err != nil {
 		return createErrorMessage(sessionID, "Failed to initialize session", err.Error()), nil
-	}
-	if err := h.Flow.configureMACKey(); err != nil {
-		return createErrorMessage(sessionID, "Failed to configure MAC key", err.Error()), nil
 	}
 	if h.Flow.Coordinator != nil {
 		h.Flow.Coordinator.RequiredAttributes = ann.RequiredAttributes
@@ -261,19 +255,12 @@ func (h *MessageHandlers) HandleCredentialRequest(msg *messages.Message) (*messa
 		}, nil
 	}
 
-	// Determine cryptographic mode (default to classical)
-	mode := req.CryptographicMode
-	if mode == 0 {
-		mode = messages.CryptographicModeClassical
-	}
-
 	// Get issuer key pair
 	if !h.Issuer.HasClassicalKeyPair() {
 		errorResp := &messages.CredentialResponse{
-			Credential:        nil,
-			Success:           false,
-			Error:             "Classical issuer key pair not configured",
-			CryptographicMode: mode,
+			Credential: nil,
+			Success:    false,
+			Error:      "Classical issuer key pair not configured",
 		}
 		respData, err := json.Marshal(errorResp)
 		if err != nil {
@@ -292,10 +279,9 @@ func (h *MessageHandlers) HandleCredentialRequest(msg *messages.Message) (*messa
 	credResp, err := h.HandleCredentialRequestWithIssuer(&req, issuerKeyPair)
 	if err != nil {
 		errorResp := &messages.CredentialResponse{
-			Credential:        nil,
-			Success:           false,
-			Error:             fmt.Sprintf("Failed to issue credential: %v", err),
-			CryptographicMode: mode,
+			Credential: nil,
+			Success:    false,
+			Error:      fmt.Sprintf("Failed to issue credential: %v", err),
 		}
 		respData, marshalErr := json.Marshal(errorResp)
 		if marshalErr != nil {
@@ -320,32 +306,6 @@ func (h *MessageHandlers) HandleCredentialRequest(msg *messages.Message) (*messa
 		Type:      messages.MessageTypeCredentialResponse,
 		SessionID: msg.SessionID,
 		Payload:   respData,
-		Timestamp: time.Now().UnixNano(),
-	}, nil
-}
-
-// HandleExecuteMPC handles MPC execution requests
-func (h *MessageHandlers) HandleExecuteMPC(msg *messages.Message) (*messages.Message, error) {
-	if msg == nil {
-		return nil, errors.New("message cannot be nil")
-	}
-
-	// Execute MPC
-	result, err := h.Flow.ExecuteMPC()
-	if err != nil {
-		return createErrorMessage(msg.SessionID, "Failed to execute MPC", err.Error()), nil
-	}
-
-	// Serialize result distribution
-	resultData, err := json.Marshal(result)
-	if err != nil {
-		return createErrorMessage(msg.SessionID, "Failed to serialize result", err.Error()), nil
-	}
-
-	return &messages.Message{
-		Type:      messages.MessageTypeResultDistribution,
-		SessionID: msg.SessionID,
-		Payload:   resultData,
 		Timestamp: time.Now().UnixNano(),
 	}, nil
 }
@@ -430,8 +390,7 @@ func (h *MessageHandlers) HandleResultQuery(msg *messages.Message) (*messages.Me
 	}, nil
 }
 
-// HandleRelayForward handles MessageTypeRelayForward — a participant sends a
-// relay message to be forwarded to one or more other participants.
+// HandleRelayForward handles MessageTypeRelayForward.
 func (h *MessageHandlers) HandleRelayForward(msg *messages.Message) (*messages.Message, error) {
 	if msg == nil {
 		return nil, errors.New("message cannot be nil")
@@ -448,20 +407,10 @@ func (h *MessageHandlers) HandleRelayForward(msg *messages.Message) (*messages.M
 			return createErrorMessage(msg.SessionID, "relay session ID mismatch", ""), nil
 		}
 	}
-	if err := h.RelayRouter.Forward(relay); err != nil {
-		return createErrorMessage(msg.SessionID, "relay forward rejected", err.Error()), nil
-	}
-	ack, _ := json.Marshal(map[string]bool{"ok": true})
-	return &messages.Message{
-		Type:      messages.MessageTypeRelayForward,
-		SessionID: msg.SessionID,
-		Payload:   ack,
-		Timestamp: time.Now().UnixNano(),
-	}, nil
+	return createErrorMessage(msg.SessionID, "relay not supported", "TSIG does not use relay"), nil
 }
 
-// HandleRelayPoll handles MessageTypeRelayPoll — a participant drains its
-// pending relay message queue and optionally receives an abort signal.
+// HandleRelayPoll handles MessageTypeRelayPoll.
 func (h *MessageHandlers) HandleRelayPoll(msg *messages.Message) (*messages.Message, error) {
 	if msg == nil {
 		return nil, errors.New("message cannot be nil")
@@ -470,17 +419,7 @@ func (h *MessageHandlers) HandleRelayPoll(msg *messages.Message) (*messages.Mess
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		return createErrorMessage(msg.SessionID, "failed to decode poll request", err.Error()), nil
 	}
-	resp, err := h.RelayRouter.Poll(req.SessionID, req.PseudonymBytes)
-	if err != nil {
-		return createErrorMessage(msg.SessionID, "relay poll rejected", err.Error()), nil
-	}
-	respData, _ := json.Marshal(resp)
-	return &messages.Message{
-		Type:      messages.MessageTypeRelayPoll,
-		SessionID: msg.SessionID,
-		Payload:   respData,
-		Timestamp: time.Now().UnixNano(),
-	}, nil
+	return createErrorMessage(msg.SessionID, "relay not supported", "TSIG does not use relay"), nil
 }
 
 // RegisterAllHandlers registers all handlers with the transport layer
@@ -494,11 +433,376 @@ func (h *MessageHandlers) RegisterAllHandlers(transport *Transport) {
 	transport.RegisterHandler(messages.MessageTypeSessionAnnouncement, h.HandleSessionAnnouncement)
 	transport.RegisterHandler(messages.MessageTypePseudonymSubmission, h.HandlePseudonymSubmission)
 	transport.RegisterHandler(messages.MessageTypeInputSubmission, h.HandleInputSubmission)
-	transport.RegisterHandler(messages.MessageTypeExecuteMPC, h.HandleExecuteMPC)
 	transport.RegisterHandler(messages.MessageTypeResultQuery, h.HandleResultQuery)
 	// Phase 2 relay handlers
 	transport.RegisterHandler(messages.MessageTypeRelayForward, h.HandleRelayForward)
 	transport.RegisterHandler(messages.MessageTypeRelayPoll, h.HandleRelayPoll)
+
+	transport.RegisterHTTPHandler("/frost/key-share", h.handleKeyShareHTTP)
+	transport.RegisterHTTPHandler("/frost/commitment", h.handleFrostCommitmentHTTP)
+	transport.RegisterHTTPHandler("/frost/commitment-list", h.handleFrostCommitmentListHTTP)
+	transport.RegisterHTTPHandler("/frost/partial-sig", h.handleFrostPartialSigHTTP)
+}
+
+// handleKeyShareHTTP implements POST /frost/key-share for distributed FROST key distribution.
+func (h *MessageHandlers) handleKeyShareHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.Flow == nil || h.Flow.Coordinator == nil {
+		http.Error(w, "session not initialized", http.StatusServiceUnavailable)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest)
+		return
+	}
+	_ = r.Body.Close()
+
+	var req struct {
+		SessionID      string `json:"session_id"`
+		PseudonymBytes string `json:"pseudonym_bytes"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	sid, err := base64.StdEncoding.DecodeString(req.SessionID)
+	if err != nil || len(sid) == 0 {
+		http.Error(w, "invalid session_id", http.StatusBadRequest)
+		return
+	}
+	pseudo, err := base64.StdEncoding.DecodeString(req.PseudonymBytes)
+	if err != nil || len(pseudo) != 48 {
+		http.Error(w, "invalid pseudonym_bytes", http.StatusBadRequest)
+		return
+	}
+
+	s := h.Flow.Coordinator
+	if subtle.ConstantTimeCompare(sid, s.SessionID) != 1 {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	var pseudoArr [48]byte
+	copy(pseudoArr[:], pseudo)
+	pseudonymKey := string(pseudoArr[:])
+
+	s.ParticipantMutex.Lock()
+	if _, ok := s.Participants[pseudonymKey]; !ok {
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "participant not admitted", http.StatusForbidden)
+		return
+	}
+	s.FROSTMu.Lock()
+	shareWire, ok := s.FROSTKeyShares[pseudonymKey]
+	if !ok {
+		s.FROSTMu.Unlock()
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "key share not available", http.StatusNotFound)
+		return
+	}
+	delete(s.FROSTKeyShares, pseudonymKey)
+	allDistributed := len(s.FROSTKeyShares) == 0
+	gpkWire := append([]byte(nil), s.FROSTGroupPK...)
+	msgToSign := append([]byte(nil), s.FROSTMessageToSign...)
+	if allDistributed && s.FROSTCommitments == nil {
+		s.FROSTCommitments = make(map[uint16]*messages.FROSTCommitment)
+	}
+	s.FROSTMu.Unlock()
+
+	if allDistributed {
+		s.Status = SessionStatusFROSTRound1
+	}
+	s.ParticipantMutex.Unlock()
+
+	ks, err := frost.UnmarshalKeyShareWire(shareWire)
+	if err != nil {
+		http.Error(w, "corrupt key share", http.StatusInternalServerError)
+		return
+	}
+	gpk, err := frost.UnmarshalGroupPublicKeyWire(gpkWire)
+	if err != nil {
+		http.Error(w, "corrupt group public key", http.StatusInternalServerError)
+		return
+	}
+
+	secBytes, err := ks.Secret.MarshalBinary()
+	if err != nil {
+		http.Error(w, "marshal secret", http.StatusInternalServerError)
+		return
+	}
+	pkBytes, err := gpk.PublicKey.MarshalBinary()
+	if err != nil {
+		http.Error(w, "marshal group PK", http.StatusInternalServerError)
+		return
+	}
+	vss := make([][]byte, len(gpk.VSSCommitments))
+	for i, c := range gpk.VSSCommitments {
+		b, err := c.MarshalBinary()
+		if err != nil {
+			http.Error(w, "marshal VSS", http.StatusInternalServerError)
+			return
+		}
+		vss[i] = b
+	}
+
+	s.FROSTMu.Lock()
+	signingGroupID := append([]byte(nil), s.FROSTSigningGroupID[:]...)
+	s.FROSTMu.Unlock()
+
+	resp := &messages.KeyShareResponse{
+		SessionID:      append([]byte(nil), sid...),
+		Index:          ks.Index,
+		SecretShare:    secBytes,
+		GroupPublicKey: pkBytes,
+		VSSCommitments: vss,
+		MessageToSign:  msgToSign,
+		SigningGroupID: signingGroupID,
+	}
+	out, err := messages.SerializeKeyShareResponse(resp)
+	if err != nil {
+		http.Error(w, "serialize response", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out)
+}
+
+// handleFrostCommitmentHTTP implements POST /frost/commitment (FROST Round 1).
+func (h *MessageHandlers) handleFrostCommitmentHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.Flow == nil || h.Flow.Coordinator == nil {
+		http.Error(w, "session not initialized", http.StatusServiceUnavailable)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest)
+		return
+	}
+	_ = r.Body.Close()
+
+	msg, err := messages.DeserializeFROSTCommitment(body)
+	if err != nil {
+		http.Error(w, "invalid commitment payload", http.StatusBadRequest)
+		return
+	}
+
+	s := h.Flow.Coordinator
+	if subtle.ConstantTimeCompare(msg.SessionID, s.SessionID) != 1 {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if len(msg.Hiding) == 0 || len(msg.Binding) == 0 {
+		http.Error(w, "invalid commitment fields", http.StatusBadRequest)
+		return
+	}
+
+	s.ParticipantMutex.Lock()
+	if s.Status != SessionStatusFROSTRound1 {
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "session not collecting commitments", http.StatusConflict)
+		return
+	}
+	s.FROSTMu.Lock()
+	if s.FROSTCommitments == nil {
+		s.FROSTCommitments = make(map[uint16]*messages.FROSTCommitment)
+	}
+	if _, exists := s.FROSTCommitments[msg.Index]; exists {
+		s.FROSTMu.Unlock()
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "duplicate commitment index", http.StatusConflict)
+		return
+	}
+	if msg.Index < 1 || int(msg.Index) > s.MinParticipants {
+		s.FROSTMu.Unlock()
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "invalid signer index", http.StatusBadRequest)
+		return
+	}
+	cm := *msg
+	s.FROSTCommitments[msg.Index] = &cm
+
+	threshold := s.MinParticipants
+	round1Done := len(s.FROSTCommitments) == threshold
+	var readyList *messages.FROSTCommitmentList
+	if round1Done {
+		indices := make([]uint16, 0, len(s.FROSTCommitments))
+		for idx := range s.FROSTCommitments {
+			indices = append(indices, idx)
+		}
+		sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+		comms := make([]messages.FROSTCommitment, len(indices))
+		for i, idx := range indices {
+			comms[i] = *s.FROSTCommitments[idx]
+		}
+		readyList = &messages.FROSTCommitmentList{
+			SessionID:   append([]byte(nil), s.SessionID...),
+			Commitments: comms,
+		}
+		s.FROSTCommitmentListReady = readyList
+		if s.FROSTPartialSigs == nil {
+			s.FROSTPartialSigs = make(map[uint16]*messages.FROSTPartialSig)
+		}
+	}
+	s.FROSTMu.Unlock()
+	if round1Done {
+		s.Status = SessionStatusFROSTRound2
+	}
+	s.ParticipantMutex.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// handleFrostPartialSigHTTP implements POST /frost/partial-sig (FROST Round 2).
+func (h *MessageHandlers) handleFrostPartialSigHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.Flow == nil || h.Flow.Coordinator == nil {
+		http.Error(w, "session not initialized", http.StatusServiceUnavailable)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "read body", http.StatusBadRequest)
+		return
+	}
+	_ = r.Body.Close()
+
+	msg, err := messages.DeserializeFROSTPartialSig(body)
+	if err != nil {
+		http.Error(w, "invalid partial signature payload", http.StatusBadRequest)
+		return
+	}
+
+	s := h.Flow.Coordinator
+	if subtle.ConstantTimeCompare(msg.SessionID, s.SessionID) != 1 {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if len(msg.ZI) == 0 {
+		http.Error(w, "invalid z_i", http.StatusBadRequest)
+		return
+	}
+
+	s.ParticipantMutex.Lock()
+	if s.Status == SessionStatusCompleted {
+		s.ParticipantMutex.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+		return
+	}
+	if s.Status != SessionStatusFROSTRound2 {
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "session not collecting partial signatures", http.StatusConflict)
+		return
+	}
+	s.FROSTMu.Lock()
+	if s.FROSTPartialSigs == nil {
+		s.FROSTPartialSigs = make(map[uint16]*messages.FROSTPartialSig)
+	}
+	if _, exists := s.FROSTPartialSigs[msg.Index]; exists {
+		s.FROSTMu.Unlock()
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "duplicate partial signature index", http.StatusConflict)
+		return
+	}
+	if msg.Index < 1 || int(msg.Index) > s.MinParticipants {
+		s.FROSTMu.Unlock()
+		s.ParticipantMutex.Unlock()
+		http.Error(w, "invalid signer index", http.StatusBadRequest)
+		return
+	}
+	cm := *msg
+	s.FROSTPartialSigs[msg.Index] = &cm
+
+	threshold := s.MinParticipants
+	round2Done := len(s.FROSTPartialSigs) == threshold
+	s.FROSTMu.Unlock()
+	s.ParticipantMutex.Unlock()
+
+	if round2Done {
+		if err := FinalizeDistributedFROSTSigning(s); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// handleFrostCommitmentListHTTP implements GET /frost/commitment-list?session_id=base64.
+func (h *MessageHandlers) handleFrostCommitmentListHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.Flow == nil || h.Flow.Coordinator == nil {
+		http.Error(w, "session not initialized", http.StatusServiceUnavailable)
+		return
+	}
+
+	raw := r.URL.Query().Get("session_id")
+	if raw == "" {
+		http.Error(w, "missing session_id query parameter", http.StatusBadRequest)
+		return
+	}
+	sid, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(sid) == 0 {
+		http.Error(w, "invalid session_id", http.StatusBadRequest)
+		return
+	}
+
+	s := h.Flow.Coordinator
+	if subtle.ConstantTimeCompare(sid, s.SessionID) != 1 {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	s.ParticipantMutex.RLock()
+	st := s.Status
+	s.ParticipantMutex.RUnlock()
+
+	if st < SessionStatusFROSTRound2 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"waiting"}`))
+		return
+	}
+
+	s.FROSTMu.Lock()
+	list := s.FROSTCommitmentListReady
+	s.FROSTMu.Unlock()
+	if list == nil {
+		http.Error(w, "commitment list unavailable", http.StatusInternalServerError)
+		return
+	}
+	out, err := messages.SerializeFROSTCommitmentList(list)
+	if err != nil {
+		http.Error(w, "serialize commitment list", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out)
 }
 
 // HandleCredentialRequestWithIssuer handles credential requests with actual issuer integration
@@ -513,61 +817,35 @@ func (h *MessageHandlers) HandleCredentialRequestWithIssuer(
 		}, errors.New("credential request cannot be nil")
 	}
 
-	// Determine cryptographic mode (default to classical)
-	mode := req.CryptographicMode
-	if mode == 0 {
-		mode = messages.CryptographicModeClassical
-	}
-
 	// Classical credential issuance
 	classicalKeyPair, ok := issuerKeyPair.(*classical.PSKeyPair)
 	if !ok {
 		return &messages.CredentialResponse{
-			Success:           false,
-			Error:             "invalid classical issuer key pair type",
-			CryptographicMode: mode,
+			Success: false,
+			Error:   "invalid classical issuer key pair type",
 		}, errors.New("invalid classical issuer key pair type")
 	}
 
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-	cred, err := credential.IssueCredential(classicalKeyPair, req.UserID, req.Attributes, expiryTime)
+	cred, err := credential.IssueCredential(classicalKeyPair, req.UserID, req.Attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		return &messages.CredentialResponse{
-			Success:           false,
-			Error:             fmt.Sprintf("failed to issue credential: %v", err),
-			CryptographicMode: mode,
+			Success: false,
+			Error:   fmt.Sprintf("failed to issue credential: %v", err),
 		}, fmt.Errorf("failed to issue credential: %w", err)
 	}
 
 	credBytes, err := json.Marshal(cred)
 	if err != nil {
 		return &messages.CredentialResponse{
-			Success:           false,
-			Error:             fmt.Sprintf("failed to serialize credential: %v", err),
-			CryptographicMode: mode,
+			Success: false,
+			Error:   fmt.Sprintf("failed to serialize credential: %v", err),
 		}, fmt.Errorf("failed to serialize credential: %w", err)
 	}
 
 	return &messages.CredentialResponse{
-		Credential:        credBytes,
-		Success:           true,
-		CryptographicMode: mode,
+		Credential: credBytes,
+		Success:    true,
 	}, nil
-}
-
-// IssueCredential issues a classical credential to a user
-// This is a helper function that uses the real credential issuance implementation
-func IssueCredential(
-	userID []byte,
-	attributes []byte,
-	issuerKeyPair *classical.PSKeyPair,
-) (*credential.Credential, error) {
-	if issuerKeyPair == nil {
-		return nil, errors.New("issuer key pair cannot be nil")
-	}
-
-	// Issue credential using the real implementation
-	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix() // 1 year expiry
-	return credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime)
 }
 

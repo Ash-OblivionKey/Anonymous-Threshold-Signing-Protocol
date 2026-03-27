@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol/coordinator"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol/coordinator"
 )
 
 // TestVerifyAdmissionRequest rejects an empty proof bundle without panicking.
@@ -25,7 +25,10 @@ func TestVerifyAdmissionRequest(t *testing.T) {
 	}
 
 	pseudonym := &classical.G1{}
-	pseudonymBytes, _ := classical.G1ToBytes(pseudonym)
+	pseudonymBytes, err := classical.G1ToBytes(pseudonym)
+	if err != nil {
+		t.Fatalf("G1ToBytes: %v", err)
+	}
 	var pidBytes [48]byte
 	copy(pidBytes[:], pseudonymBytes[:48])
 
@@ -61,7 +64,7 @@ func TestVerifyAdmissionRequestValidProofBundle(t *testing.T) {
 		t.Fatalf("Failed to create session: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user1"), []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix())
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user1"), []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("IssueCredential: %v", err)
 	}
@@ -120,11 +123,17 @@ func TestVerifyAdmissionRequestValidProofBundle(t *testing.T) {
 
 // TestVerifyAdmissionRequestNilInputs tests nil input handling
 func TestVerifyAdmissionRequestNilInputs(t *testing.T) {
-	issuerKeyPair, _ := classical.GeneratePSKeyPair()
-	session, _ := coordinator.NewSession([]byte("test"), 2, 5, "test", 0)
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair: %v", err)
+	}
+	session, err := coordinator.NewSession([]byte("test"), 2, 5, "test", 0)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
 
 	// Test nil request
-	_, err := coordinator.VerifyAdmissionRequest(nil, session, issuerKeyPair)
+	_, err = coordinator.VerifyAdmissionRequest(nil, session, issuerKeyPair)
 	if err == nil {
 		t.Error("Expected error for nil request")
 	}
@@ -143,11 +152,20 @@ func TestVerifyAdmissionRequestNilInputs(t *testing.T) {
 
 // TestVerifyAdmissionRequestSessionIDMismatch tests session ID mismatch
 func TestVerifyAdmissionRequestSessionIDMismatch(t *testing.T) {
-	issuerKeyPair, _ := classical.GeneratePSKeyPair()
-	session, _ := coordinator.NewSession([]byte("session_1"), 2, 5, "test", 0)
+	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair: %v", err)
+	}
+	session, err := coordinator.NewSession([]byte("session_1"), 2, 5, "test", 0)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
 
 	pseudonym := &classical.G1{}
-	pseudonymBytes, _ := classical.G1ToBytes(pseudonym)
+	pseudonymBytes, err := classical.G1ToBytes(pseudonym)
+	if err != nil {
+		t.Fatalf("G1ToBytes: %v", err)
+	}
 	var pidBytes [48]byte
 	copy(pidBytes[:], pseudonymBytes[:48])
 	

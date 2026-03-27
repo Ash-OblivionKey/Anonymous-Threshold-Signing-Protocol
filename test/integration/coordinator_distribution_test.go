@@ -3,8 +3,8 @@ package integration_test
 import (
 	"testing"
 
-	"umpc/internal/protocol/coordinator"
-	"umpc/internal/protocol/messages"
+	"tsig/internal/protocol/coordinator"
+	"tsig/internal/protocol/messages"
 )
 
 // TestDistributeResult tests result distribution
@@ -66,10 +66,13 @@ func TestDistributeResult(t *testing.T) {
 // TestDistributeResultValidation tests result distribution validation
 func TestDistributeResultValidation(t *testing.T) {
 	sessionID := []byte("test_session")
-	session, _ := coordinator.NewSession(sessionID, 2, 5, "sum", 0)
+	session, err := coordinator.NewSession(sessionID, 2, 5, "sum", 0)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
 
 	// Test nil result
-	_, err := coordinator.DistributeResult(nil, session)
+	_, err = coordinator.DistributeResult(nil, session)
 	if err == nil {
 		t.Error("Distribution should fail for nil result")
 	}
@@ -149,11 +152,8 @@ func TestGetResultRecipients(t *testing.T) {
 		t.Errorf("Expected 2 recipients, got %d", len(recipients))
 	}
 
-	// Verify recipients have correct structure (classical mode)
+	// Verify recipients have correct structure
 	for i, recipient := range recipients {
-		if recipient.CryptographicMode != messages.CryptographicModeClassical {
-			t.Errorf("Recipient %d: Expected classical mode, got %v", i, recipient.CryptographicMode)
-		}
 		if recipient.PseudonymBytes == [48]byte{} {
 			t.Errorf("Recipient %d: PseudonymBytes should not be empty", i)
 		}
@@ -171,17 +171,14 @@ func TestDistributionResultValidation(t *testing.T) {
 		Records: []coordinator.DistributionRecord{
 			{
 				PseudonymBytes:     [48]byte{1},
-				CryptographicMode:   messages.CryptographicModeClassical,
 				Status:              coordinator.DistributionStatusDelivered,
 			},
 			{
 				PseudonymBytes:     [48]byte{2},
-				CryptographicMode:   messages.CryptographicModeClassical,
 				Status:              coordinator.DistributionStatusDelivered,
 			},
 			{
 				PseudonymBytes:     [48]byte{3},
-				CryptographicMode:   messages.CryptographicModeClassical,
 				Status:              coordinator.DistributionStatusFailed,
 			},
 		},
@@ -211,7 +208,10 @@ func TestDistributionResultValidation(t *testing.T) {
 // TestRetryFailedDistributions tests retry mechanism
 func TestRetryFailedDistributions(t *testing.T) {
 	sessionID := []byte("test_session")
-	session, _ := coordinator.NewSession(sessionID, 2, 5, "sum", 0)
+	session, err := coordinator.NewSession(sessionID, 2, 5, "sum", 0)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
 
 	// Add participants
 	participant1 := &coordinator.Participant{PseudonymBytes: [48]byte{1}}
@@ -254,12 +254,10 @@ func TestGetDistributionErrors(t *testing.T) {
 		Records: []coordinator.DistributionRecord{
 			{
 				PseudonymBytes:     [48]byte{1},
-				CryptographicMode:   messages.CryptographicModeClassical,
 				Status:              coordinator.DistributionStatusDelivered,
 			},
 			{
 				PseudonymBytes:     [48]byte{2},
-				CryptographicMode:   messages.CryptographicModeClassical,
 				Status:              coordinator.DistributionStatusFailed,
 				Error:               "test error",
 			},

@@ -3,9 +3,9 @@ package zkproof_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
 )
 
 // TestGenerateDerivProof tests π_deriv proof generation
@@ -17,7 +17,10 @@ func TestGenerateDerivProof(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")
@@ -62,7 +65,10 @@ func TestVerifyDerivProof(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")
@@ -105,7 +111,10 @@ func TestDerivProofSoundness(t *testing.T) {
 	}
 
 	var secretKey [32]byte
-	secretKeyBytes := classical.ScalarToBytes(secretKeyScalar)
+	secretKeyBytes, err := classical.ScalarToBytes(secretKeyScalar)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
 	copy(secretKey[:], secretKeyBytes[:])
 
 	sessionID := []byte("test_session_123")

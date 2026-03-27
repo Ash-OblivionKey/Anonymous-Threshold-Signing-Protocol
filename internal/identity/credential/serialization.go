@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"umpc/internal/core/crypto/classical"
+	"tsig/internal/crypto/classical"
 )
 
 // SerializeCredentialForSize serializes a classical credential with canonical base64 encoding.
@@ -54,21 +54,25 @@ func SerializeCredentialForSize(cred *Credential) ([]byte, error) {
 		IssuerPublicY string `json:"issuer_public_y"`
 	}
 	type credentialView struct {
-		SecretKey     string           `json:"secret_key"`
-		KeyCommitment string           `json:"key_commitment"`
-		Attributes    string           `json:"attributes,omitempty"`
-		MessageHash   string           `json:"message_hash"`
-		Signature     signatureView    `json:"signature"`
-		PublicParams  publicParamsView `json:"public_params"`
-		IssuerID      string           `json:"issuer_id"`
-		ExpiryTime    int64            `json:"expiry_time"`
-		CredentialID  string           `json:"credential_id"`
+		SecretKey      string           `json:"secret_key"`
+		KeyCommitment  string           `json:"key_commitment"`
+		Attributes     string           `json:"attributes,omitempty"`
+		KeyShareIndex  uint32           `json:"key_share_index"`
+		SigningGroupID string           `json:"signing_group_id"`
+		MessageHash    string           `json:"message_hash"`
+		Signature      signatureView    `json:"signature"`
+		PublicParams   publicParamsView `json:"public_params"`
+		IssuerID       string           `json:"issuer_id"`
+		ExpiryTime     int64            `json:"expiry_time"`
+		CredentialID   string           `json:"credential_id"`
 	}
 
 	view := credentialView{
-		SecretKey:     base64.StdEncoding.EncodeToString(cred.SecretKey[:]),
-		KeyCommitment: base64.StdEncoding.EncodeToString(keyCommitmentBytes),
-		MessageHash:   base64.StdEncoding.EncodeToString(cred.MessageHash[:]),
+		SecretKey:      base64.StdEncoding.EncodeToString(cred.SecretKey[:]),
+		KeyCommitment:  base64.StdEncoding.EncodeToString(keyCommitmentBytes),
+		KeyShareIndex:  cred.KeyShareIndex,
+		SigningGroupID: base64.StdEncoding.EncodeToString(cred.SigningGroupID[:]),
+		MessageHash:    base64.StdEncoding.EncodeToString(cred.MessageHash[:]),
 		Signature: signatureView{
 			Sigma1: base64.StdEncoding.EncodeToString(sigma1Bytes),
 			Sigma2: base64.StdEncoding.EncodeToString(sigma2Bytes),

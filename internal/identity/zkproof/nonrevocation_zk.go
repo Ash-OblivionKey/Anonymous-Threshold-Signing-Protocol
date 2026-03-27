@@ -23,18 +23,17 @@ import (
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/std/hash/sha2"
 	"github.com/consensys/gnark/std/math/bits"
 	"github.com/consensys/gnark/std/math/uints"
 
-	"umpc/internal/core/crypto/common"
+	"tsig/internal/crypto/common"
 )
 
 const smtDepth = 256
 
 var (
-	revocationDSTBytes = []byte(common.DST_UMPC_REVOKE)
+	revocationDSTBytes = []byte(common.DST_TSIG_REVOKE)
 	smtLeafZeroHash    = sha256.Sum256([]byte{0x00, 0x00})
 )
 
@@ -56,32 +55,32 @@ type nonRevocationKeys struct {
 }
 
 var (
-	nonRevOnceClassical sync.Once
+	nonRevKeysMu        sync.Mutex
 	nonRevKeysClassical nonRevocationKeys
-	nonRevErrClassical  error
-
+	nonRevKeysReady     bool // set only after a successful loadOrInit
 )
 
+// getNonRevocationKeysClassical returns the compiled R1CS and Groth16 keys.
+// Keys are loaded from disk (see [EnvGroth16KeysDir] / default cache dir) or
+// created via compile+Setup on first use; artifacts are shared across processes
+// on the same machine. For separate hosts, distribute the same key directory
+// or run a one-time trusted setup and copy r1cs.bin, pk.bin, vk.bin, version.txt.
+//
+// If loadOrInit fails (e.g. transient I/O), the error is returned and a later
+// call will retry; only successful loads are cached for the process lifetime.
 func getNonRevocationKeysClassical() (nonRevocationKeys, error) {
-	nonRevOnceClassical.Do(func() {
-		var circuit nonRevocationCircuitClassical
-		ccs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &circuit)
-		if err != nil {
-			nonRevErrClassical = fmt.Errorf("compile non-revocation circuit (classical): %w", err)
-			return
-		}
-		pk, vk, err := groth16.Setup(ccs)
-		if err != nil {
-			nonRevErrClassical = fmt.Errorf("setup non-revocation circuit (classical): %w", err)
-			return
-		}
-		nonRevKeysClassical = nonRevocationKeys{
-			ccs: ccs,
-			pk:  pk,
-			vk:  vk,
-		}
-	})
-	return nonRevKeysClassical, nonRevErrClassical
+	nonRevKeysMu.Lock()
+	defer nonRevKeysMu.Unlock()
+	if nonRevKeysReady {
+		return nonRevKeysClassical, nil
+	}
+	keys, err := loadOrInitGroth16KeysClassical()
+	if err != nil {
+		return nonRevocationKeys{}, err
+	}
+	nonRevKeysClassical = keys
+	nonRevKeysReady = true
+	return keys, nil
 }
 
 func defineNonRevocationCircuit(api frontend.API, keyCommitment []uints.U8, epochSalt []uints.U8, merkleRoot []uints.U8, siblings [smtDepth][32]uints.U8) error {
@@ -129,7 +128,8 @@ func bytesToBitsLSB(api frontend.API, bapi *uints.Bytes, data []uints.U8) []fron
 func smtNodeHashU8(api frontend.API, left, right []uints.U8) []uints.U8 {
 	hasher, err := sha2.New(api)
 	if err != nil {
-		panic(fmt.Errorf("init sha256: %w", err))
+		// gnark circuit Define cannot return errors; SHA-256 gadget init should not fail.
+		panic("zkproof: sha256 gadget init failed")
 	}
 	input := make([]uints.U8, 0, 1+len(left)+len(right))
 	input = append(input, uints.NewU8(0x01))

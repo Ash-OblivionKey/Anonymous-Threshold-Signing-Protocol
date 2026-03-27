@@ -4,8 +4,8 @@ import (
 	"crypto/rand"
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/pseudonym"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/pseudonym"
 )
 
 // BenchmarkPseudonymDerivationClassical benchmarks classical pseudonym derivation
@@ -48,7 +48,10 @@ func BenchmarkPseudonymDerivationClassical(b *testing.B) {
 		}
 		// Verify pseudonym matches derivation data (determinism check)
 		// pid.Value is the serialized G1 point (48 bytes), derivData.Pseudonym is the G1 point
-		pidBytes, _ := classical.G1ToBytes(derivData.Pseudonym)
+		pidBytes, err := classical.G1ToBytes(derivData.Pseudonym)
+		if err != nil {
+			b.Fatalf("G1ToBytes: %v", err)
+		}
 		if len(pidBytes) >= 48 {
 			// Compare first byte of serialized pseudonym with stored value
 			if pid.Value[0] != pidBytes[0] {

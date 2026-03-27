@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"umpc/internal/identity/credential"
+	"tsig/internal/identity/credential"
 )
 
 // ============================================================================
@@ -97,74 +97,84 @@ func (s *Session) UpdateStatus() {
 // AddParticipant adds a participant to the session
 // This function performs all checks atomically under lock to prevent race conditions
 func (s *Session) AddParticipant(pseudonymBytes [48]byte, participant *Participant) error {
-	s.ParticipantMutex.Lock()
-	defer s.ParticipantMutex.Unlock()
-
-	// Check if session has expired (deadline enforcement)
-	if s.IsExpired() {
-		s.Status = SessionStatusCancelled
-		return errors.New("session deadline has passed")
-	}
-
-	// Check for duplicate pseudonym
-	pseudonymKey := string(pseudonymBytes[:])
-	if _, exists := s.Participants[pseudonymKey]; exists {
-		return errors.New("duplicate pseudonym")
-	}
-
-	// Check if session is full
-	if len(s.Participants) >= s.MaxParticipants {
-		return errors.New("session is full")
-	}
-
-	// Check if session is still accepting participants
-	if s.Status != SessionStatusOpen && s.Status != SessionStatusReady {
-		return errors.New("session is not accepting new participants")
-	}
-
-	// Add participant
-	s.Participants[pseudonymKey] = participant
-
-	// Update status
-	s.UpdateStatus()
-
-	return nil
+	return s.addParticipant(string(pseudonymBytes[:]), participant)
 }
 
 // AddParticipantByKey adds a participant to the session using a string key
 // This function performs all checks atomically under lock to prevent race conditions
 func (s *Session) AddParticipantByKey(pseudonymKey string, participant *Participant) error {
+	return s.addParticipant(pseudonymKey, participant)
+}
+
+func (s *Session) addParticipant(pseudonymKey string, participant *Participant) error {
 	s.ParticipantMutex.Lock()
 	defer s.ParticipantMutex.Unlock()
 
-	// Check if session has expired (deadline enforcement)
 	if s.IsExpired() {
 		s.Status = SessionStatusCancelled
 		return errors.New("session deadline has passed")
 	}
 
-	// Check for duplicate pseudonym
 	if _, exists := s.Participants[pseudonymKey]; exists {
 		return errors.New("duplicate pseudonym")
 	}
 
-	// Check if session is full
 	if len(s.Participants) >= s.MaxParticipants {
 		return errors.New("session is full")
 	}
 
-	// Check if session is still accepting participants
 	if s.Status != SessionStatusOpen && s.Status != SessionStatusReady {
 		return errors.New("session is not accepting new participants")
 	}
 
-	// Add participant
 	s.Participants[pseudonymKey] = participant
-
-	// Update status
 	s.UpdateStatus()
 
 	return nil
+}
+
+// RemoveParticipant removes an admitted participant by pseudonym bytes.
+// Used to roll back admission when post-admission setup (e.g. MPC engine) fails.
+func (s *Session) RemoveParticipant(pseudonymBytes [48]byte) {
+	s.ParticipantMutex.Lock()
+	defer s.ParticipantMutex.Unlock()
+
+	key := string(pseudonymBytes[:])
+	if _, ok := s.Participants[key]; !ok {
+		return
+	}
+	delete(s.Participants, key)
+
+	count := len(s.Participants)
+
+	s.ResultMutex.RLock()
+	signingDone := s.LastResult != nil && s.LastResult.Success
+	s.ResultMutex.RUnlock()
+	if signingDone {
+		s.Status = SessionStatusCompleted
+		return
+	}
+
+	s.FROSTMu.Lock()
+	inDistributedFROST := s.Status == SessionStatusFROSTKeyDist ||
+		s.Status == SessionStatusFROSTRound1 || s.Status == SessionStatusFROSTRound2
+	s.FROSTMu.Unlock()
+	if inDistributedFROST {
+		s.Status = SessionStatusCompleted
+		return
+	}
+
+	switch s.Status {
+	case SessionStatusReady:
+		if count < s.MinParticipants {
+			s.Status = SessionStatusOpen
+			s.StartedAt = nil
+		}
+	case SessionStatusRunning:
+		if count < s.MaxParticipants {
+			s.Status = SessionStatusReady
+		}
+	}
 }
 
 // HasParticipant checks if a pseudonym is already in the session

@@ -169,7 +169,18 @@ func VerifyNonMembershipProof(
 	}
 
 	if leftProof != nil {
+		// leftTag must be the last (maximum) element in the sorted tree, i.e.
+		// leftProof.Index + 1 == size. Without this check, a malicious prover
+		// could supply any earlier element whose proof is valid and whose tag
+		// is less than the target, bypassing the non-membership guarantee.
+		if leftProof.Index+1 != size {
+			return false
+		}
 		return bytes.Compare(leftTag[:], tag[:]) < 0
+	}
+	// rightProof only: rightTag must be the first (minimum) element (index 0).
+	if rightProof.Index != 0 {
+		return false
 	}
 	return bytes.Compare(tag[:], rightTag[:]) < 0
 }

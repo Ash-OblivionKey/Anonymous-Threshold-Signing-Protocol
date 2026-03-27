@@ -3,10 +3,10 @@ package zkproof_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
 )
 
 // TestGenerateCredProof tests π_cred proof generation
@@ -18,7 +18,7 @@ func TestGenerateCredProof(t *testing.T) {
 	}
 
 	// Issue a credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestVerifyCredProof(t *testing.T) {
 	}
 
 	// Issue a credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestVerifyCredProofRejectsIdentitySigma1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuer key: %v", err)
 	}
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 0)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestVerifyCredProofRejectsContextMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuer key: %v", err)
 	}
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 42)
+	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 42, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}

@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol"
 )
 
 // BenchmarkMessageSizes measures the size of various protocol messages
@@ -23,7 +23,7 @@ func BenchmarkMessageSizes(b *testing.B) {
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
 	sessionID := []byte("benchmark_session")
 
-	credClassical, err := credential.IssueCredential(issuerKeyPairClassical, userID, attributes, expiryTime)
+	credClassical, err := credential.IssueCredential(issuerKeyPairClassical, userID, attributes, expiryTime, 0, [32]byte{})
 	if err != nil {
 		b.Fatalf("Failed to issue classical credential: %v", err)
 	}
@@ -123,13 +123,12 @@ func BenchmarkMessageSizes(b *testing.B) {
 		zkProofBytes, _ := protocol.SerializeZKProof(zkProofBundle)
 
 		submission := &protocol.PseudonymSubmission{
-			Pseudonym:         pidG1,
-			PseudonymBytes:    pidBytesArray,
-			SessionID:         sessionID,
-			Attributes:        credClassical.Attributes,
-			ExpiryTime:        credClassical.ExpiryTime,
-			ZKProof:           zkProofBytes,
-			CryptographicMode: protocol.CryptographicModeClassical,
+			Pseudonym:      pidG1,
+			PseudonymBytes: pidBytesArray,
+			SessionID:      sessionID,
+			Attributes:     credClassical.Attributes,
+			ExpiryTime:     credClassical.ExpiryTime,
+			ZKProof:        zkProofBytes,
 		}
 
 		subBytes, _ := protocol.SerializePseudonymSubmission(submission)

@@ -7,10 +7,11 @@
 bin/
 dist/
 
-# Test binaries
+# Test binaries / stray Go outputs
 *.test
 *.out
-integration.test.exe
+/coverage
+/$out
 
 # Build artifacts
 *.o
@@ -47,11 +48,10 @@ dev/
 liboqs/
 liboqs-*/
 
-# Results and data (generated)
+# Results and data (generated) — keep directory only; regenerate with make test/benchmark/results
 benchmark_results/
 results/*
 !results/.gitkeep
-!results/*.txt
 data/
 *.csv
 *.json

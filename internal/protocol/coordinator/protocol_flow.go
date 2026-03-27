@@ -1,60 +1,43 @@
 package coordinator
 
 import (
-	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"sort"
-	"time"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol/messages"
-	"umpc/internal/protocol/mpc"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol/frost"
+	"tsig/internal/protocol/messages"
 )
 
-// ============================================================================
-// PROTOCOL FLOW
-// ============================================================================
-
-// NewProtocolFlow creates a new protocol flow instance (classical)
+// NewProtocolFlow creates a new protocol flow instance (classical admission path).
 func NewProtocolFlow(issuerKeyPair *classical.PSKeyPair) *ProtocolFlow {
 	return &ProtocolFlow{
-		MPCEngine:         &mpc.SecureMPCEngine{},
-		IssuerKeyPair:     issuerKeyPair,
-		CryptographicMode: messages.CryptographicModeClassical,
+		IssuerKeyPair: issuerKeyPair,
 	}
 }
 
-// InitializeSession initializes a new MPC session
+// InitializeSession initializes a new signing session.
 func (pf *ProtocolFlow) InitializeSession(
 	sessionID []byte,
 	minParticipants, maxParticipants int,
 	mpcFunction string,
 ) error {
-	return pf.InitializeSessionWithModeAndDeadline(sessionID, minParticipants, maxParticipants, mpcFunction, messages.CryptographicModeClassical, 0)
+	return pf.InitializeSessionWithDeadline(sessionID, minParticipants, maxParticipants, mpcFunction, 0)
 }
 
-// InitializeSessionWithMode initializes a new MPC session with specified cryptographic mode
-func (pf *ProtocolFlow) InitializeSessionWithMode(
+// InitializeSessionWithDeadline initializes a new session with a deadline.
+func (pf *ProtocolFlow) InitializeSessionWithDeadline(
 	sessionID []byte,
 	minParticipants, maxParticipants int,
 	mpcFunction string,
-	cryptoMode messages.CryptographicMode,
-) error {
-	return pf.InitializeSessionWithModeAndDeadline(sessionID, minParticipants, maxParticipants, mpcFunction, cryptoMode, 0)
-}
-
-// InitializeSessionWithModeAndDeadline initializes a new MPC session with specified cryptographic mode and deadline
-func (pf *ProtocolFlow) InitializeSessionWithModeAndDeadline(
-	sessionID []byte,
-	minParticipants, maxParticipants int,
-	mpcFunction string,
-	cryptoMode messages.CryptographicMode,
 	deadline int64,
 ) error {
 	session, err := NewSession(sessionID, minParticipants, maxParticipants, mpcFunction, deadline)
@@ -67,12 +50,10 @@ func (pf *ProtocolFlow) InitializeSessionWithModeAndDeadline(
 	}
 
 	pf.Coordinator = session
-	pf.CryptographicMode = cryptoMode
 
 	return nil
 }
 
-// convertAdmissionResponse converts coordinator.AdmissionResponse to messages.AdmissionResponse
 func convertAdmissionResponse(resp *AdmissionResponse) *messages.AdmissionResponse {
 	if resp == nil {
 		return nil
@@ -85,7 +66,7 @@ func convertAdmissionResponse(resp *AdmissionResponse) *messages.AdmissionRespon
 	}
 }
 
-// ProcessPseudonymSubmission processes a pseudonym submission and returns admission response
+// ProcessPseudonymSubmission processes a pseudonym submission and returns admission response.
 func (pf *ProtocolFlow) ProcessPseudonymSubmission(sub *messages.PseudonymSubmission) (*messages.AdmissionResponse, error) {
 	if pf.Coordinator == nil {
 		return nil, ErrSessionNotInitialized
@@ -94,9 +75,7 @@ func (pf *ProtocolFlow) ProcessPseudonymSubmission(sub *messages.PseudonymSubmis
 	return pf.processClassicalPseudonymSubmission(sub)
 }
 
-// processClassicalPseudonymSubmission processes a classical (BLS12-381) pseudonym submission
 func (pf *ProtocolFlow) processClassicalPseudonymSubmission(sub *messages.PseudonymSubmission) (*messages.AdmissionResponse, error) {
-	// Deserialize and validate ZK proof
 	zkProof, err := pf.deserializeAndValidateZKProof(sub.ZKProof)
 	if err != nil {
 		return convertAdmissionResponse(&AdmissionResponse{
@@ -105,7 +84,6 @@ func (pf *ProtocolFlow) processClassicalPseudonymSubmission(sub *messages.Pseudo
 		}), nil
 	}
 
-	// Validate pseudonym structure and consistency
 	if err := pf.validateClassicalPseudonym(sub); err != nil {
 		return convertAdmissionResponse(&AdmissionResponse{
 			Accepted: false,
@@ -113,7 +91,6 @@ func (pf *ProtocolFlow) processClassicalPseudonymSubmission(sub *messages.Pseudo
 		}), nil
 	}
 
-	// Create admission request
 	req := &AdmissionRequest{
 		Pseudonym:      sub.Pseudonym,
 		PseudonymBytes: sub.PseudonymBytes,
@@ -123,7 +100,6 @@ func (pf *ProtocolFlow) processClassicalPseudonymSubmission(sub *messages.Pseudo
 		ZKProof:        zkProof,
 	}
 
-	// Verify and process admission
 	if pf.IssuerKeyPair == nil {
 		return nil, ErrInvalidValue("issuer key pair", "nil for classical mode")
 	}
@@ -132,21 +108,9 @@ func (pf *ProtocolFlow) processClassicalPseudonymSubmission(sub *messages.Pseudo
 		return nil, err
 	}
 
-	// Convert coordinator response to protocol response
-	resp := convertAdmissionResponse(coordResp)
-
-	// If admitted, update MPC engine participant list
-	if resp.Accepted {
-		if err := pf.updateMPCEngineForClassical(sub.SessionID); err != nil {
-			log.Printf("WARN ProcessPseudonymSubmission: Failed to update MPC engine: %v", err)
-			// Don't fail admission if MPC engine update fails
-		}
-	}
-
-	return resp, nil
+	return convertAdmissionResponse(coordResp), nil
 }
 
-// deserializeAndValidateZKProof deserializes and validates a ZK proof from bytes
 func (pf *ProtocolFlow) deserializeAndValidateZKProof(zkProofBytes []byte) (*zkproof.ZKProof, error) {
 	if len(zkProofBytes) == 0 {
 		return nil, ErrEmptyValue("ZK proof")
@@ -166,19 +130,15 @@ func (pf *ProtocolFlow) deserializeAndValidateZKProof(zkProofBytes []byte) (*zkp
 	return zkProof, nil
 }
 
-// validateClassicalPseudonym validates a classical pseudonym structure and consistency
 func (pf *ProtocolFlow) validateClassicalPseudonym(sub *messages.PseudonymSubmission) error {
-	// Check pseudonym is not nil
 	if sub.Pseudonym == nil {
 		return ErrInvalidValue("pseudonym", "nil after deserialization - indicates deserialization error")
 	}
 
-	// Validate PseudonymBytes is not all zeros
 	if isAllZeros(sub.PseudonymBytes) {
 		return ErrInvalidValue("pseudonym_bytes", "all zeros")
 	}
 
-	// Verify PseudonymBytes matches the deserialized Pseudonym G1 point
 	expectedBytes, err := classical.G1ToBytes(sub.Pseudonym)
 	if err != nil {
 		return ErrOperationFailed("serialize pseudonym for validation", err)
@@ -196,7 +156,6 @@ func (pf *ProtocolFlow) validateClassicalPseudonym(sub *messages.PseudonymSubmis
 	return nil
 }
 
-// isAllZeros checks if a byte array is all zeros
 func isAllZeros(bytes [48]byte) bool {
 	for i := range bytes {
 		if bytes[i] != 0 {
@@ -206,403 +165,229 @@ func isAllZeros(bytes [48]byte) bool {
 	return true
 }
 
-// updateMPCEngineForClassical updates the MPC engine with classical mode participants
-func (pf *ProtocolFlow) updateMPCEngineForClassical(sessionID []byte) error {
-	// Collect participants with valid G1 pseudonyms
-	participants := pf.collectClassicalParticipants()
-	if len(participants) < mpc.MinParticipants {
-		// Not enough participants yet, will initialize later
+func sortedParticipantKeys(participants map[string]*Participant) []string {
+	keys := make([]string, 0, len(participants))
+	for k := range participants {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// PrepareFROSTKeys runs trusted-dealer key generation for the first t admitted
+// participants (lexicographic pseudonym key order) and stores wire-encoded shares
+// in FROSTKeyShares. Sets FROSTGroupPK, FROSTMessageToSign, and SessionStatusFROSTKeyDist.
+// Idempotent if distributed FROST key material is already prepared.
+func PrepareFROSTKeys(s *Session, threshold int) error {
+	if s == nil {
+		return errors.New("nil session")
+	}
+	if threshold < 1 {
+		return fmt.Errorf("invalid threshold %d", threshold)
+	}
+
+	s.ParticipantMutex.Lock()
+	defer s.ParticipantMutex.Unlock()
+
+	if s.Status >= SessionStatusFROSTKeyDist {
 		return nil
 	}
 
-	mpcFunc, err := mpc.ValidateMPCFunction(pf.Coordinator.MPCFunction)
+	keys := sortedParticipantKeys(s.Participants)
+	if len(keys) < threshold {
+		return fmt.Errorf("need at least %d admitted participants, have %d", threshold, len(keys))
+	}
+	keys = keys[:threshold]
+
+	// Verify all t signers share the same SigningGroupID (policy ↔ group binding).
+	// Participants with no policy prefix (zero SigningGroupID) are treated as a
+	// homogeneous group with zero ID, which is the backward-compatible legacy case.
+	var agreedGroupID [32]byte
+	for i, pk := range keys {
+		p := s.Participants[pk]
+		if i == 0 {
+			agreedGroupID = p.SigningGroupID
+		} else if p.SigningGroupID != agreedGroupID {
+			return fmt.Errorf("SigningGroupID mismatch at signer %d: got %x, want %x",
+				i, p.SigningGroupID[:8], agreedGroupID[:8])
+		}
+	}
+
+	t := uint16(threshold)
+	gpk, shares, err := frost.TrustedDealerKeyGen(t, t, rand.Reader)
 	if err != nil {
-		mpcFunc = mpc.MPCFunctionSum
+		return fmt.Errorf("FROST keygen: %w", err)
 	}
 
-	// Max/min are not implemented in SecureMPCEngine; use the reconstructing
-	// PlaceholderMPCEngine when explicitly allowed (research / integration tests).
-	if (mpcFunc == mpc.MPCFunctionMax || mpcFunc == mpc.MPCFunctionMin) && os.Getenv(mpc.EnvAllowInsecureMPC) == "1" {
-		pf.MPCEngine = &mpc.PlaceholderMPCEngine{}
-	} else {
-		pf.MPCEngine = &mpc.SecureMPCEngine{}
-	}
-
-	pf.MPCEngine.Reset()
-	if err := pf.MPCEngine.Initialize(participants, sessionID); err != nil {
-		return fmt.Errorf("failed to initialize MPC engine: %w", err)
-	}
-
-	// Set MPC function if engine supports it
-	if setter, ok := pf.MPCEngine.(interface{ SetMPCFunction(mpc.MPCFunction) }); ok {
-		setter.SetMPCFunction(mpcFunc)
-	}
-
-	if err := pf.configureMACKey(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (pf *ProtocolFlow) configureMACKey() error {
-	if !mpc.MaliciousModeEnabled() {
-		return nil
-	}
-
-	// Try to load MAC key from environment
-	envKey, envErr := mpc.LoadMACKeyFromEnv()
-	if envErr != nil {
-		// Environment variable is missing or invalid
-		if len(pf.MACKey) == 0 {
-			// No fallback key configured
-			return fmt.Errorf("malicious mode enabled but MAC key not configured: environment variable %s is missing or invalid (%w). Set %s to a hex-encoded 32-byte field element", mpc.EnvMaliciousMPCKey, envErr, mpc.EnvMaliciousMPCKey)
-		}
-		// Use configured key as fallback, but log warning
-		log.Printf("WARNING: Failed to load MAC key from environment (%s): %v. Using configured key as fallback.", mpc.EnvMaliciousMPCKey, envErr)
-	} else {
-		// Environment key loaded successfully
-		if len(pf.MACKey) > 0 && !bytes.Equal(pf.MACKey, envKey) {
-			return fmt.Errorf("MAC key mismatch: the key configured on ProtocolFlow does not match %s. "+
-				"Ensure both sources use the same 32-byte key", mpc.EnvMaliciousMPCKey)
-		}
-		pf.MACKey = envKey
-	}
-
-	// Final validation
-	if len(pf.MACKey) == 0 {
-		return errors.New("MAC key is empty after configuration - malicious mode requires a valid 32-byte MAC key")
-	}
-
-	if len(pf.MACKey) != 32 {
-		return fmt.Errorf("MAC key has invalid length: expected 32 bytes, got %d bytes", len(pf.MACKey))
-	}
-
-	// Configure engine if it supports MAC keys
-	if engine, ok := pf.MPCEngine.(*mpc.SecureMPCEngine); ok && engine != nil {
-		if err := engine.SetMACKey(pf.MACKey); err != nil {
-			return fmt.Errorf("failed to set MAC key on MPC engine: %w", err)
-		}
-	} else {
-		// Engine doesn't support MAC keys - log warning but don't fail
-		log.Printf("WARNING: MPC engine does not support MAC key configuration (type: %T). Malicious mode may not work correctly.", pf.MPCEngine)
-	}
-
-	return nil
-}
-
-// collectClassicalParticipants collects all participants with valid G1 pseudonyms
-// and returns them sorted by their compressed byte representation.
-//
-// Sorting is required for correctness: ProductParticipantEngine assigns the d·e
-// term only to participant at index 0, so every party must agree on the same
-// canonical ordering. Go map iteration is non-deterministic, so without an
-// explicit sort the index assignments would differ across processes and runs.
-func (pf *ProtocolFlow) collectClassicalParticipants() []*classical.G1 {
-	participants := make([]*classical.G1, 0)
-	pf.Coordinator.ParticipantMutex.RLock()
-	defer pf.Coordinator.ParticipantMutex.RUnlock()
-
-	for _, p := range pf.Coordinator.Participants {
-		if p.Pseudonym != nil {
-			participants = append(participants, p.Pseudonym)
-		}
-	}
-
-	// Sort deterministically by compressed G1 bytes so all parties share the
-	// same canonical participant ordering regardless of map iteration order.
-	sort.Slice(participants, func(i, j int) bool {
-		bi := participants[i].BytesCompressed()
-		bj := participants[j].BytesCompressed()
-		return bytes.Compare(bi, bj) < 0
-	})
-
-	return participants
-}
-
-// ProcessInputSubmission processes an input share submission
-func (pf *ProtocolFlow) ProcessInputSubmission(sub *messages.InputSubmission) error {
-	if pf.Coordinator == nil {
-		return errors.New("protocol flow coordinator session is not initialized - call InitializeSession first")
-	}
-
-	participantKey := string(sub.PseudonymBytes[:])
-	if participantKey == "" {
-		return errors.New("invalid participant identifier")
-	}
-
-	if !pf.isParticipantAdmitted(participantKey) {
-		keyPrefix := participantKey
-		if len(keyPrefix) > 8 {
-			keyPrefix = keyPrefix[:8]
-		}
-		sidPrefix := sub.SessionID
-		if len(sidPrefix) > 8 {
-			sidPrefix = sidPrefix[:8]
-		}
-		return fmt.Errorf("participant with key %x (first 8 bytes) is not admitted to session %x", []byte(keyPrefix), sidPrefix)
-	}
-
-	// Get participant
-	participant, exists := pf.getParticipantByKey(participantKey)
-	if !exists {
-		keyPrefix := participantKey
-		if len(keyPrefix) > 8 {
-			keyPrefix = keyPrefix[:8]
-		}
-		return fmt.Errorf("participant with key %x (first 8 bytes) not found in session participants", []byte(keyPrefix))
-	}
-
-	totalShares := sub.TotalShares
-	if totalShares == 0 {
-		totalShares = pf.Coordinator.GetParticipantCount()
-	}
-	if totalShares < mpc.MinParticipants {
-		return fmt.Errorf("total shares (participant count) must be at least %d, got %d", mpc.MinParticipants, totalShares)
-	}
-
-	// Create input share
-	inputShare := &mpc.InputShare{
-		ShareIndex:     sub.ShareIndex,
-		TotalShares:    totalShares,
-		ShareValue:     sub.ShareValue,
-		ShareMAC:       sub.ShareMAC,
-		Pseudonym:      participant.Pseudonym,
-		PseudonymBytes: sub.PseudonymBytes,
-		SessionID:      sub.SessionID,
-	}
-
-	// Add to MPC engine
-	if pf.MPCEngine == nil {
-		return errors.New("MPC engine is not initialized - engine must be initialized before adding input shares")
-	}
-
-	err := pf.MPCEngine.AddInputShare(inputShare)
+	gpkWire, err := frost.MarshalGroupPublicKeyWire(gpk)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal group public key: %w", err)
 	}
 
-	// Check if MPC engine is ready for execution
-	// If ready, automatically trigger execution and distribution
-	if pf.MPCEngine.IsReady() {
-		// Execute MPC asynchronously to avoid blocking input submission
-		// This allows the participant to receive immediate confirmation
-		// Use mutex to prevent concurrent executions
-		go func() {
-			pf.ExecutionMutex.Lock()
-			// Double-check if already executing or if engine is no longer ready
-			if pf.ExecutingMPC || !pf.MPCEngine.IsReady() {
-				pf.ExecutionMutex.Unlock()
-				return
-			}
-			pf.ExecutingMPC = true
-			pf.ExecutionError = nil // Clear previous error
-			pf.ExecutionMutex.Unlock()
+	s.FROSTMu.Lock()
+	defer s.FROSTMu.Unlock()
 
-			defer func() {
-				pf.ExecutionMutex.Lock()
-				pf.ExecutingMPC = false
-				pf.ExecutionMutex.Unlock()
-			}()
-
-			// Execute and handle errors properly
-			if err := pf.triggerAutomaticExecution(); err != nil {
-				// Store error for later retrieval
-				pf.ExecutionMutex.Lock()
-				pf.ExecutionError = fmt.Errorf("automatic MPC execution failed: %w", err)
-				pf.ExecutionErrorTime = time.Now()
-				pf.ExecutionMutex.Unlock()
-
-				// Log error with context
-				log.Printf("ERROR: Automatic MPC execution failed for session %x: %v", sub.SessionID, err)
-
-				// Update session status to indicate failure
-				if pf.Coordinator != nil {
-					pf.Coordinator.ParticipantMutex.Lock()
-					// Only update status if still in a state that allows it
-					if pf.Coordinator.Status == SessionStatusReady || pf.Coordinator.Status == SessionStatusRunning {
-						// Don't change status to cancelled - allow retry
-						// Status will be updated on next successful execution
-					}
-					pf.Coordinator.ParticipantMutex.Unlock()
-				}
-			} else {
-				// Clear error on success
-				pf.ExecutionMutex.Lock()
-				pf.ExecutionError = nil
-				pf.ExecutionMutex.Unlock()
-			}
-		}()
+	if s.FROSTKeyShares == nil {
+		s.FROSTKeyShares = make(map[string][]byte)
 	}
-
-	return nil
-}
-
-// triggerAutomaticExecution automatically executes MPC and distributes results
-// This is called when the MPC engine becomes ready after receiving all input shares
-func (pf *ProtocolFlow) triggerAutomaticExecution() error {
-	if pf.Coordinator == nil {
-		return errors.New("protocol flow coordinator session is not initialized - call InitializeSession first")
-	}
-
-	// Execute MPC
-	result, err := pf.ExecuteMPC()
-	if err != nil {
-		log.Printf("ERROR: Failed to execute MPC automatically: %v", err)
-		return err
-	}
-
-	if result == nil {
-		return errors.New("MPC execution returned nil result")
-	}
-
-	// Only distribute if execution was successful
-	if result.Success {
-		// Distribute result to all participants
-		distResult, err := DistributeResult(result, pf.Coordinator)
+	for j, pk := range keys {
+		wire, err := frost.MarshalKeyShareWire(shares[j])
 		if err != nil {
-			log.Printf("ERROR: Failed to distribute result automatically: %v", err)
+			return fmt.Errorf("marshal key share %d: %w", j, err)
+		}
+		s.FROSTKeyShares[pk] = wire
+	}
+	s.FROSTGroupPK = gpkWire
+	s.FROSTSigningGroupID = agreedGroupID
+	s.FROSTMessageToSign = append([]byte(nil), s.SessionID...)
+	s.Status = SessionStatusFROSTKeyDist
+	return nil
+}
+
+// ProcessInputSubmission is a compatibility stub for MessageTypeInputSubmission.
+// Coordinator-side FROST execution was removed; signing uses distributed /frost/* endpoints.
+func (pf *ProtocolFlow) ProcessInputSubmission(sub *messages.InputSubmission) error {
+	s := pf.Coordinator
+	if s == nil {
+		return ErrSessionNotInitialized
+	}
+	if !s.HasParticipant(sub.PseudonymBytes) {
+		return ErrInvalidValue("pseudonym", "participant not admitted for this session")
+	}
+	return ErrInputSubmissionDeprecated
+}
+
+// FinalizeDistributedFROSTSigning aggregates collected partial signatures after all t
+// Round 2 messages are stored. Sets LastResult and SessionStatusCompleted on success.
+func FinalizeDistributedFROSTSigning(s *Session) error {
+	if s == nil {
+		return errors.New("nil session")
+	}
+	threshold := s.MinParticipants
+	admittedCount := s.GetParticipantCount()
+
+	s.FROSTMu.Lock()
+	if len(s.FROSTPartialSigs) != threshold {
+		s.FROSTMu.Unlock()
+		return fmt.Errorf("want %d partial signatures, have %d", threshold, len(s.FROSTPartialSigs))
+	}
+	if s.FROSTCommitmentListReady == nil || len(s.FROSTCommitmentListReady.Commitments) != threshold {
+		s.FROSTMu.Unlock()
+		return fmt.Errorf("invalid commitment list: need %d commitments", threshold)
+	}
+
+	gpk, err := frost.UnmarshalGroupPublicKeyWire(s.FROSTGroupPK)
+	if err != nil {
+		s.FROSTMu.Unlock()
+		return fmt.Errorf("group public key: %w", err)
+	}
+	msg := s.FROSTMessageToSign
+	if len(msg) == 0 {
+		s.FROSTMu.Unlock()
+		return errors.New("empty message to sign")
+	}
+
+	nComm := make([]frost.NonceCommitment, len(s.FROSTCommitmentListReady.Commitments))
+	for i, c := range s.FROSTCommitmentListReady.Commitments {
+		nc, err := frost.NonceCommitmentFromBytes(c.Index, c.Hiding, c.Binding)
+		if err != nil {
+			s.FROSTMu.Unlock()
+			return fmt.Errorf("commitment %d: %w", i, err)
+		}
+		nComm[i] = nc
+	}
+
+	indices := make([]uint16, 0, len(s.FROSTPartialSigs))
+	for idx := range s.FROSTPartialSigs {
+		indices = append(indices, idx)
+	}
+	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	partials := make([]frost.PartialSignature, len(indices))
+	for i, idx := range indices {
+		ps := s.FROSTPartialSigs[idx]
+		p, err := frost.PartialSignatureFromBytes(ps.Index, ps.ZI)
+		if err != nil {
+			s.FROSTMu.Unlock()
+			return fmt.Errorf("partial %d: %w", idx, err)
+		}
+		partials[i] = p
+	}
+
+	pubKeys := make([]frost.SignerPublicKey, len(nComm))
+	for i, nc := range nComm {
+		pk, err := frost.SignerPublicKeyForIndex(gpk, nc.Index)
+		if err != nil {
+			s.FROSTMu.Unlock()
 			return err
 		}
-
-		if distResult != nil {
-			log.Printf("INFO: MPC result distributed: %d delivered, %d failed out of %d total recipients",
-				distResult.DeliveredCount, distResult.FailedCount, distResult.TotalRecipients)
-		}
-	} else {
-		log.Printf("WARNING: MPC execution failed: %s", result.Error)
+		pubKeys[i] = pk
 	}
+	s.FROSTMu.Unlock()
+
+	sig, err := frost.Aggregate(msg, nComm, partials, gpk, pubKeys)
+	if err != nil {
+		return fmt.Errorf("FROST Aggregate: %w", err)
+	}
+	valid, err := frost.Verify(msg, sig, gpk)
+	if err != nil {
+		return fmt.Errorf("FROST Verify: %w", err)
+	}
+	if !valid {
+		return fmt.Errorf("FROST: aggregated signature failed verification")
+	}
+
+	rBytes, err := sig.R.MarshalBinary()
+	if err != nil {
+		return fmt.Errorf("FROST: marshal R: %w", err)
+	}
+	zBytes, err := sig.Z.MarshalBinary()
+	if err != nil {
+		return fmt.Errorf("FROST: marshal Z: %w", err)
+	}
+	gpkBytes, err := gpk.PublicKey.MarshalBinary()
+	if err != nil {
+		return fmt.Errorf("FROST: marshal group PK: %w", err)
+	}
+
+	type resultPayload struct {
+		R        []byte `json:"R"`
+		Z        []byte `json:"Z"`
+		GPK      []byte `json:"GPK"`
+		T        int    `json:"threshold"`
+		Admitted int    `json:"admitted"`
+	}
+	sigJSON, err := json.Marshal(resultPayload{
+		R:        rBytes,
+		Z:        zBytes,
+		GPK:      gpkBytes,
+		T:        threshold,
+		Admitted: admittedCount,
+	})
+	if err != nil {
+		return fmt.Errorf("FROST: marshal result JSON: %w", err)
+	}
+	h := sha256.Sum256(sigJSON)
+
+	s.ResultMutex.Lock()
+	s.LastResult = &messages.ResultDistribution{
+		SessionID:        s.SessionID,
+		Result:           sigJSON,
+		Success:          true,
+		ParticipantCount: admittedCount,
+		SigningThreshold: threshold,
+		MPCFunction:      "FROST-ristretto255-SHA512",
+		VerificationHash: h[:],
+	}
+	s.ResultMutex.Unlock()
+
+	s.ParticipantMutex.Lock()
+	s.Status = SessionStatusCompleted
+	s.ParticipantMutex.Unlock()
 
 	return nil
 }
 
-// isParticipantAdmitted checks if a participant is admitted
-func (pf *ProtocolFlow) isParticipantAdmitted(participantKey string) bool {
-	pf.Coordinator.ParticipantMutex.RLock()
-	defer pf.Coordinator.ParticipantMutex.RUnlock()
-	_, exists := pf.Coordinator.Participants[participantKey]
-	return exists
-}
-
-// getParticipantByKey retrieves a participant by key
-func (pf *ProtocolFlow) getParticipantByKey(participantKey string) (*Participant, bool) {
-	pf.Coordinator.ParticipantMutex.RLock()
-	defer pf.Coordinator.ParticipantMutex.RUnlock()
-	participant, exists := pf.Coordinator.Participants[participantKey]
-	return participant, exists
-}
-
-// ExecuteMPC executes the MPC computation and prepares result for distribution
-func (pf *ProtocolFlow) ExecuteMPC() (*messages.ResultDistribution, error) {
-	if pf.Coordinator == nil {
-		return nil, errors.New("session not initialized")
-	}
-
-	// Check if session has expired (deadline enforcement)
-	if pf.Coordinator.IsExpired() {
-		pf.Coordinator.ParticipantMutex.Lock()
-		pf.Coordinator.Status = SessionStatusCancelled
-		pf.Coordinator.ParticipantMutex.Unlock()
-		return &messages.ResultDistribution{
-			SessionID: pf.Coordinator.SessionID,
-			Success:   false,
-			Error:     "session deadline has passed",
-		}, errors.New("session deadline has passed")
-	}
-
-	// Check if session is ready
-	if !pf.Coordinator.HasMinimumParticipants() {
-		return nil, errors.New("session does not have minimum participants")
-	}
-
-	// Check if MPC engine is ready
-	if pf.MPCEngine == nil {
-		return nil, errors.New("MPC engine is not initialized")
-	}
-	if !pf.MPCEngine.IsReady() {
-		return nil, fmt.Errorf("MPC engine not ready: have %d shares, need %d participants",
-			pf.MPCEngine.GetInputShareCount(), pf.MPCEngine.GetParticipantCount())
-	}
-
-	// Execute MPC
-	result, err := pf.MPCEngine.Execute()
-	if err != nil {
-		return &messages.ResultDistribution{
-			SessionID: pf.Coordinator.SessionID,
-			Success:   false,
-			Error:     err.Error(),
-		}, err
-	}
-
-	// Verify result is not empty
-	if len(result) == 0 {
-		return &messages.ResultDistribution{
-			SessionID: pf.Coordinator.SessionID,
-			Success:   false,
-			Error:     "MPC computation returned empty result",
-		}, errors.New("empty result")
-	}
-
-	// Create result verification
-	participantCount := pf.Coordinator.GetParticipantCount()
-	mpcFuncStr := pf.Coordinator.MPCFunction
-	mpcFunc := mpc.MPCFunctionSum // Default
-	if getter, ok := pf.MPCEngine.(interface{ GetMPCFunction() mpc.MPCFunction }); ok {
-		if fn := getter.GetMPCFunction(); fn != "" {
-			mpcFunc = fn
-		}
-	}
-	if mpcFuncStr == "" {
-		mpcFuncStr = string(mpcFunc)
-	}
-
-	// Create result verification for integrity checking
-	// Note: Verification is a sanity check, not a security-critical operation.
-	// If verification creation fails, we log a warning but continue execution
-	// (verification is optional for research purposes).
-	// If verification succeeds but verification check fails, we return an error
-	// (this indicates a potential computation error that should be investigated).
-	verification, err := mpc.CreateResultVerification(result, participantCount, pf.Coordinator.SessionID, mpcFunc)
-	if err != nil {
-		log.Printf("WARN ExecuteMPC: Failed to create result verification: %v", err)
-		// Continue without verification - verification is optional for research code
-	} else {
-		// Verify the result ourselves (sanity check)
-		if err := mpc.VerifyResult(result, verification); err != nil {
-			log.Printf("ERROR ExecuteMPC: Result verification failed: %v", err)
-			return &messages.ResultDistribution{
-				SessionID: pf.Coordinator.SessionID,
-				Success:   false,
-				Error:     fmt.Sprintf("result verification failed: %v", err),
-			}, err
-		}
-	}
-
-	// Mark session as completed
-	pf.Coordinator.Complete()
-
-	// Create result distribution with verification
-	dist := &messages.ResultDistribution{
-		SessionID:        pf.Coordinator.SessionID,
-		Result:           result,
-		Success:          true,
-		ParticipantCount: participantCount,
-		MPCFunction:      mpcFuncStr,
-	}
-
-	// Add verification hash if available
-	if verification != nil {
-		dist.VerificationHash = verification.ResultHash[:]
-	}
-
-	pf.Coordinator.ResultMutex.Lock()
-	pf.Coordinator.LastResult = dist
-	pf.Coordinator.ResultMutex.Unlock()
-
-	return dist, nil
-}
-
-// GeneratePseudonymAndProof generates pseudonym and ZK proof for a participant
+// GeneratePseudonymAndProof generates pseudonym and ZK proof for a participant.
 func GeneratePseudonymAndProof(
 	secretKey [32]byte,
 	sessionID []byte,
@@ -617,13 +402,11 @@ func GeneratePseudonymAndProof(
 		return nil, errors.New("issuer key pair cannot be nil")
 	}
 
-	// Derive pseudonym
 	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Convert pseudonym to G1
 	pidG1 := derivData.Pseudonym
 	if pidG1 == nil {
 		return nil, errors.New("failed to get pseudonym G1 point")
@@ -636,20 +419,16 @@ func GeneratePseudonymAndProof(
 	}
 	copy(pidBytes[:], pidBytesSlice[:48])
 
-	// Generate real ZK proofs using actual credential
-	// Generate π_cred: proof of credential possession
 	credProof, err := zkproof.GenerateCredProof(cred, pidG1, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate credential proof: %w", err)
 	}
 
-	// Generate π_deriv: proof of correct pseudonym derivation
 	derivProof, err := zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate derivation proof: %w", err)
 	}
 
-	// Generate π_unique: proof of uniqueness
 	uniqueProof, err := zkproof.GenerateUniqueProof(secretKey, pidG1, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate uniqueness proof: %w", err)
@@ -660,7 +439,6 @@ func GeneratePseudonymAndProof(
 		return nil, fmt.Errorf("failed to generate non-revocation proof: %w", err)
 	}
 
-	// Bundle proofs
 	zkProof := &zkproof.ZKProof{
 		CredProof:   *credProof,
 		DerivProof:  *derivProof,
@@ -668,20 +446,17 @@ func GeneratePseudonymAndProof(
 		NonRevProof: nonRevProof,
 	}
 
-	// Serialize ZK proof
 	zkProofBytes, err := messages.SerializeZKProof(zkProof)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize ZK proof: %w", err)
 	}
 
 	return &messages.PseudonymSubmission{
-		Pseudonym:         pidG1,
-		PseudonymBytes:    pidBytes,
-		SessionID:         sessionID,
-		Attributes:        cred.Attributes,
-		ExpiryTime:        cred.ExpiryTime,
-		ZKProof:           zkProofBytes,
-		CryptographicMode: messages.CryptographicModeClassical,
+		Pseudonym:      pidG1,
+		PseudonymBytes: pidBytes,
+		SessionID:      sessionID,
+		Attributes:     cred.Attributes,
+		ExpiryTime:     cred.ExpiryTime,
+		ZKProof:        zkProofBytes,
 	}, nil
 }
-

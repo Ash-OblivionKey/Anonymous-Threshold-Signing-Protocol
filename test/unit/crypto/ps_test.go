@@ -3,7 +3,7 @@ package crypto_test
 import (
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
+	"tsig/internal/crypto/classical"
 )
 
 // TestPSKeyPairGeneration tests PS key pair generation
@@ -102,8 +102,14 @@ func TestRandomizePSSignature(t *testing.T) {
 	}
 
 	// Verify randomized signature is different from original
-	sig1Bytes1, _ := classical.G1ToBytes(sig.Sigma1)
-	sig1Bytes2, _ := classical.G1ToBytes(randomizedSig.Sigma1)
+	sig1Bytes1, err := classical.G1ToBytes(sig.Sigma1)
+	if err != nil {
+		t.Fatalf("G1ToBytes sigma1: %v", err)
+	}
+	sig1Bytes2, err := classical.G1ToBytes(randomizedSig.Sigma1)
+	if err != nil {
+		t.Fatalf("G1ToBytes randomized sigma1: %v", err)
+	}
 	
 	if len(sig1Bytes1) == len(sig1Bytes2) {
 		allSame := true

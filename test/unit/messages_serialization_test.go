@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"umpc/internal/core/crypto/classical"
-	"umpc/internal/identity/credential"
-	"umpc/internal/identity/pseudonym"
-	"umpc/internal/identity/zkproof"
-	"umpc/internal/protocol/messages"
+	"tsig/internal/crypto/classical"
+	"tsig/internal/identity/credential"
+	"tsig/internal/identity/pseudonym"
+	"tsig/internal/identity/zkproof"
+	"tsig/internal/protocol/messages"
 )
 
 // TestSerializeDeserializeMessage tests message serialization and deserialization
@@ -87,12 +87,11 @@ func TestSerializeDeserializePseudonymSubmission(t *testing.T) {
 	copy(pidBytes[:], pseudonymBytes[:48])
 
 	sub := &messages.PseudonymSubmission{
-		PseudonymBytes:    pidBytes,
-		SessionID:         []byte("test_session"),
-		Attributes:        []byte("test_attrs"),
-		ExpiryTime:        1234567890,
-		ZKProof:           []byte("test_zk_proof"),
-		CryptographicMode: messages.CryptographicModeClassical,
+		PseudonymBytes: pidBytes,
+		SessionID:      []byte("test_session"),
+		Attributes:     []byte("test_attrs"),
+		ExpiryTime:     1234567890,
+		ZKProof:        []byte("test_zk_proof"),
 	}
 
 	// Serialize
@@ -108,9 +107,6 @@ func TestSerializeDeserializePseudonymSubmission(t *testing.T) {
 	}
 
 	// Verify
-	if deserialized.CryptographicMode != sub.CryptographicMode {
-		t.Errorf("CryptographicMode mismatch")
-	}
 	if string(deserialized.SessionID) != string(sub.SessionID) {
 		t.Errorf("SessionID mismatch")
 	}
@@ -151,7 +147,7 @@ func TestZKProofSerializedSizes(t *testing.T) {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuer, nil, nil, 0)
+	cred, err := credential.IssueCredential(issuer, nil, nil, 0, 0, [32]byte{})
 	if err != nil {
 		t.Fatalf("Failed to issue credential: %v", err)
 	}
@@ -301,9 +297,8 @@ func TestSerializeDeserializeResultQuery(t *testing.T) {
 		pidBytes[i] = byte(i + 1)
 	}
 	classicalQuery := &messages.ResultQuery{
-		SessionID:         sessionID,
-		PseudonymBytes:    pidBytes,
-		CryptographicMode: messages.CryptographicModeClassical,
+		SessionID:      sessionID,
+		PseudonymBytes: pidBytes,
 	}
 
 	classicalData, err := messages.SerializeResultQuery(classicalQuery)
@@ -320,8 +315,123 @@ func TestSerializeDeserializeResultQuery(t *testing.T) {
 	if classicalOut.PseudonymBytes != pidBytes {
 		t.Errorf("Classical pseudonym bytes mismatch")
 	}
-	if classicalOut.CryptographicMode != messages.CryptographicModeClassical {
-		t.Errorf("Classical cryptographic mode mismatch")
+}
+
+func TestSerializeDeserializeKeyShareResponse(t *testing.T) {
+	orig := &messages.KeyShareResponse{
+		SessionID:      []byte{1, 2, 3, 0xff},
+		Index:          7,
+		SecretShare:    []byte{0xab, 0xcd, 0x00, 0xfe},
+		GroupPublicKey: bytes.Repeat([]byte{0x42}, 32),
+		VSSCommitments: [][]byte{{0x01}, {0x02, 0x03}},
+		MessageToSign:  []byte("msg-under-test"),
+	}
+	data, err := messages.SerializeKeyShareResponse(orig)
+	if err != nil {
+		t.Fatalf("SerializeKeyShareResponse: %v", err)
+	}
+	got, err := messages.DeserializeKeyShareResponse(data)
+	if err != nil {
+		t.Fatalf("DeserializeKeyShareResponse: %v", err)
+	}
+	if !bytes.Equal(got.SessionID, orig.SessionID) || got.Index != orig.Index ||
+		!bytes.Equal(got.SecretShare, orig.SecretShare) || !bytes.Equal(got.GroupPublicKey, orig.GroupPublicKey) ||
+		!bytes.Equal(got.MessageToSign, orig.MessageToSign) {
+		t.Fatalf("KeyShareResponse field mismatch: %+v vs %+v", got, orig)
+	}
+	if len(got.VSSCommitments) != len(orig.VSSCommitments) {
+		t.Fatalf("VSS len: %d vs %d", len(got.VSSCommitments), len(orig.VSSCommitments))
+	}
+	for i := range orig.VSSCommitments {
+		if !bytes.Equal(got.VSSCommitments[i], orig.VSSCommitments[i]) {
+			t.Fatalf("VSS[%d] mismatch", i)
+		}
+	}
+}
+
+func TestSerializeDeserializeFROSTRound1Start(t *testing.T) {
+	orig := &messages.FROSTRound1Start{
+		SessionID:     []byte("sess-round1"),
+		MessageToSign: []byte{0, 1, 2, 3},
+	}
+	data, err := messages.SerializeFROSTRound1Start(orig)
+	if err != nil {
+		t.Fatalf("SerializeFROSTRound1Start: %v", err)
+	}
+	got, err := messages.DeserializeFROSTRound1Start(data)
+	if err != nil {
+		t.Fatalf("DeserializeFROSTRound1Start: %v", err)
+	}
+	if !bytes.Equal(got.SessionID, orig.SessionID) || !bytes.Equal(got.MessageToSign, orig.MessageToSign) {
+		t.Fatal("FROSTRound1Start mismatch")
+	}
+}
+
+func TestSerializeDeserializeFROSTCommitment(t *testing.T) {
+	orig := &messages.FROSTCommitment{
+		SessionID: []byte("s"),
+		Index:     3,
+		Hiding:    bytes.Repeat([]byte{0x11}, 32),
+		Binding:   bytes.Repeat([]byte{0x22}, 32),
+	}
+	data, err := messages.SerializeFROSTCommitment(orig)
+	if err != nil {
+		t.Fatalf("SerializeFROSTCommitment: %v", err)
+	}
+	got, err := messages.DeserializeFROSTCommitment(data)
+	if err != nil {
+		t.Fatalf("DeserializeFROSTCommitment: %v", err)
+	}
+	if !bytes.Equal(got.SessionID, orig.SessionID) || got.Index != orig.Index ||
+		!bytes.Equal(got.Hiding, orig.Hiding) || !bytes.Equal(got.Binding, orig.Binding) {
+		t.Fatal("FROSTCommitment mismatch")
+	}
+}
+
+func TestSerializeDeserializeFROSTCommitmentList(t *testing.T) {
+	orig := &messages.FROSTCommitmentList{
+		SessionID: []byte("list-sess"),
+		Commitments: []messages.FROSTCommitment{
+			{SessionID: []byte("list-sess"), Index: 1, Hiding: []byte{1}, Binding: []byte{2}},
+			{SessionID: []byte("list-sess"), Index: 2, Hiding: []byte{3}, Binding: []byte{4}},
+		},
+	}
+	data, err := messages.SerializeFROSTCommitmentList(orig)
+	if err != nil {
+		t.Fatalf("SerializeFROSTCommitmentList: %v", err)
+	}
+	got, err := messages.DeserializeFROSTCommitmentList(data)
+	if err != nil {
+		t.Fatalf("DeserializeFROSTCommitmentList: %v", err)
+	}
+	if !bytes.Equal(got.SessionID, orig.SessionID) || len(got.Commitments) != len(orig.Commitments) {
+		t.Fatal("FROSTCommitmentList top-level mismatch")
+	}
+	for i := range orig.Commitments {
+		a, b := got.Commitments[i], orig.Commitments[i]
+		if !bytes.Equal(a.SessionID, b.SessionID) || a.Index != b.Index ||
+			!bytes.Equal(a.Hiding, b.Hiding) || !bytes.Equal(a.Binding, b.Binding) {
+			t.Fatalf("commitment %d mismatch", i)
+		}
+	}
+}
+
+func TestSerializeDeserializeFROSTPartialSig(t *testing.T) {
+	orig := &messages.FROSTPartialSig{
+		SessionID: []byte("ps"),
+		Index:     5,
+		ZI:        bytes.Repeat([]byte{0xee}, 32),
+	}
+	data, err := messages.SerializeFROSTPartialSig(orig)
+	if err != nil {
+		t.Fatalf("SerializeFROSTPartialSig: %v", err)
+	}
+	got, err := messages.DeserializeFROSTPartialSig(data)
+	if err != nil {
+		t.Fatalf("DeserializeFROSTPartialSig: %v", err)
+	}
+	if !bytes.Equal(got.SessionID, orig.SessionID) || got.Index != orig.Index || !bytes.Equal(got.ZI, orig.ZI) {
+		t.Fatal("FROSTPartialSig mismatch")
 	}
 }
 
@@ -361,5 +471,21 @@ func TestSerializeNilHandling(t *testing.T) {
 	_, err = messages.SerializeResultQuery(nil)
 	if err == nil {
 		t.Error("Expected error for nil result query")
+	}
+
+	if _, err := messages.SerializeKeyShareResponse(nil); err == nil {
+		t.Error("Expected error for nil KeyShareResponse")
+	}
+	if _, err := messages.SerializeFROSTRound1Start(nil); err == nil {
+		t.Error("Expected error for nil FROSTRound1Start")
+	}
+	if _, err := messages.SerializeFROSTCommitment(nil); err == nil {
+		t.Error("Expected error for nil FROSTCommitment")
+	}
+	if _, err := messages.SerializeFROSTCommitmentList(nil); err == nil {
+		t.Error("Expected error for nil FROSTCommitmentList")
+	}
+	if _, err := messages.SerializeFROSTPartialSig(nil); err == nil {
+		t.Error("Expected error for nil FROSTPartialSig")
 	}
 }
