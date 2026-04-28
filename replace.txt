@@ -1,1 +1,0 @@
-regex:(?mi)^[ \t]*Co-Authored-By:\s*Claude[^\r\n]*\r?\n==>
