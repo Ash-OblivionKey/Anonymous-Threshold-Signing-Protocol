@@ -62,6 +62,8 @@ data/
 test_data/*.json
 test_data/*_keys
 test_data/*_keys.json
+test/testdata/**
+!test/testdata/.gitkeep
 
 # Coverage
 *.coverprofile

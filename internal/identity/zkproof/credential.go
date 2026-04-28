@@ -37,6 +37,19 @@ import (
 
 // GenerateCredProof generates pi_cred: proof of credential possession.
 func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID []byte) (*Proof, error) {
+	// Path-B branch: 2-attribute PS public key present.
+	if cred != nil &&
+		cred.PublicParams.IssuerPublicX != nil &&
+		cred.PublicParams.IssuerPublicY1 != nil &&
+		cred.PublicParams.IssuerPublicY2 != nil {
+		return generateCredProofPathB(cred, pid, sessionID)
+	}
+
+	// Legacy branch.
+	return generateCredProofLegacy(cred, pid, sessionID)
+}
+
+func generateCredProofLegacy(cred *credential.Credential, pid *classical.G1, sessionID []byte) (*Proof, error) {
 	if cred == nil || pid == nil {
 		return nil, errors.New("credential and pseudonym cannot be nil")
 	}
@@ -109,11 +122,12 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 	uY := classical.G2ScalarMult(u, cred.PublicParams.IssuerPublicY)
 	commitmentGT := classical.Pairing(randomizedSig.Sigma1, uY) // A = e(sigma1', u*Y)
 
-	// Step 3: Challenge
+	// Step 3: Challenge — issuer public key bound so the proof is tied to this issuer.
 	challenge, err := generateCredChallenge(
 		pid, randomizedSig, commitmentGT,
 		keyCommitment, messageHash, sessionID,
 		cred.ExpiryTime, cred.Attributes,
+		cred.PublicParams.IssuerPublicX, cred.PublicParams.IssuerPublicY,
 	)
 	if err != nil {
 		return nil, err
@@ -126,10 +140,89 @@ func GenerateCredProof(cred *credential.Credential, pid *classical.G1, sessionID
 	s.Add(u, cm)
 
 	return &Proof{
-		KeyCommitment:        keyCommitment,
 		CommitmentGT:         commitmentGT,
+		Response:             s,
 		Response1:            s,
-		MessageHash:          messageHash,
+		CredentialExpiry:     cred.ExpiryTime,
+		CredentialAttributes: cred.Attributes,
+		RandomizedSig: &PSSignatureProof{
+			Sigma1: randomizedSig.Sigma1,
+			Sigma2: randomizedSig.Sigma2,
+		},
+	}, nil
+}
+
+func generateCredProofPathB(cred *credential.Credential, pid *classical.G1, sessionID []byte) (*Proof, error) {
+	if cred == nil || pid == nil {
+		return nil, errors.New("credential and pseudonym cannot be nil")
+	}
+	if len(sessionID) == 0 {
+		return nil, errors.New("session ID cannot be empty")
+	}
+	if cred.Signature.Sigma1 == nil || cred.Signature.Sigma2 == nil {
+		return nil, errors.New("credential signature is invalid")
+	}
+
+	k, err := classical.ScalarFromBytes(cred.SecretKey[:])
+	if err != nil {
+		return nil, fmt.Errorf("invalid credential secret key: %w", err)
+	}
+	m2Input, err := credential.BuildAttributeMessageInput(cred.ExpiryTime, cred.Attributes)
+	if err != nil {
+		return nil, err
+	}
+	m2, err := classical.HashToScalar(m2Input, []byte(common.DST_TSIG_ATTR))
+	if err != nil {
+		return nil, err
+	}
+
+	// Randomize issuer signature.
+	randomizedSig, err := classical.RandomizePSSignature(&classical.PSSignature{
+		Sigma1: cred.Signature.Sigma1,
+		Sigma2: cred.Signature.Sigma2,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// A_gt = e(sigma1', rho*Y1)
+	rho, err := classical.GenerateRandomScalar()
+	if err != nil {
+		return nil, err
+	}
+	rhoY1 := classical.G2ScalarMult(rho, cred.PublicParams.IssuerPublicY1)
+	commitmentGT := classical.Pairing(randomizedSig.Sigma1, rhoY1)
+
+	// Transitional challenge binding: uses joint-challenge function with
+	// commitmentPid=pid until GenerateAdmissionBundle couples A_pid and A_gt.
+	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_TSIG_PSEUDONYM))
+	if err != nil {
+		return nil, err
+	}
+	issuerPK := &classical.PSKeyPair2Public{
+		PublicX:  cred.PublicParams.IssuerPublicX,
+		PublicY1: cred.PublicParams.IssuerPublicY1,
+		PublicY2: cred.PublicParams.IssuerPublicY2,
+	}
+	challenge, err := GenerateJointChallenge(
+		pid, pid, commitmentGT, issuerPK,
+		randomizedSig.Sigma1, randomizedSig.Sigma2,
+		m2, cred.ExpiryTime, cred.Attributes, hSid, sessionID, []byte(common.DST_CHALLENGE_CRED),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// s = rho + c*k
+	ck := &classical.Scalar{}
+	ck.Mul(challenge, k)
+	s := &classical.Scalar{}
+	s.Add(rho, ck)
+
+	return &Proof{
+		CommitmentGT:         commitmentGT,
+		Response:             s,
+		Response1:            s,
 		CredentialExpiry:     cred.ExpiryTime,
 		CredentialAttributes: cred.Attributes,
 		RandomizedSig: &PSSignatureProof{
@@ -163,90 +256,91 @@ func VerifyCredProof(proof *Proof, pid *classical.G1, issuerKP *classical.PSKeyP
 	if proof.CommitmentGT == nil {
 		return false, errors.New("proof missing GT commitment")
 	}
-	if proof.Response1 == nil {
+	if proof.Response == nil && proof.Response1 == nil {
 		return false, errors.New("proof missing response")
 	}
 	if proof.RandomizedSig == nil || proof.RandomizedSig.Sigma1 == nil || proof.RandomizedSig.Sigma2 == nil {
 		return false, errors.New("proof missing randomized signature")
 	}
-	if proof.KeyCommitment == nil {
-		return false, errors.New("proof missing key commitment")
-	}
+	// Legacy verifier is retained for API compatibility during migration, but
+	// strict Path-B cleanup removed proof-embedded key commitment/message hash.
+	return false, errors.New("legacy VerifyCredProof is deprecated after Path-B proof-struct cleanup; use Path-B verifier flow")
+}
 
-	if classical.G1IsIdentity(proof.RandomizedSig.Sigma1) {
-		return false, errors.New("sigma1' must not be the identity point")
-	}
+// VerifyCredProofPathB verifies a Path-B credential proof using 2-attribute issuer keys.
+func VerifyCredProofPathB(proof *Proof, pid *classical.G1, issuerPK *classical.PSKeyPair2Public, sessionID []byte, attributes []byte, expiryTime int64) (bool, error) {
+	return verifyCredProofPathBWithCommitmentPid(proof, pid, pid, issuerPK, sessionID, attributes, expiryTime)
+}
 
+func verifyCredProofPathBWithCommitmentPid(proof *Proof, pid *classical.G1, commitmentPid *classical.G1, issuerPK *classical.PSKeyPair2Public, sessionID []byte, attributes []byte, expiryTime int64) (bool, error) {
+	if proof == nil || pid == nil || issuerPK == nil {
+		return false, errors.New("proof, pseudonym, and issuer public key cannot be nil")
+	}
+	if commitmentPid == nil {
+		return false, errors.New("commitmentPid cannot be nil")
+	}
+	if issuerPK.PublicX == nil || issuerPK.PublicY1 == nil || issuerPK.PublicY2 == nil {
+		return false, errors.New("incomplete issuer public key")
+	}
+	if len(sessionID) == 0 {
+		return false, errors.New("session ID cannot be empty")
+	}
+	if proof.CommitmentGT == nil {
+		return false, errors.New("proof missing GT commitment")
+	}
+	if proof.Response == nil && proof.Response1 == nil {
+		return false, errors.New("proof missing response")
+	}
+	if proof.RandomizedSig == nil || proof.RandomizedSig.Sigma1 == nil || proof.RandomizedSig.Sigma2 == nil {
+		return false, errors.New("proof missing randomized signature")
+	}
 	if proof.CredentialExpiry != expiryTime || !bytes.Equal(proof.CredentialAttributes, attributes) {
 		return false, errors.New("credential message context mismatch between proof and verifier inputs")
 	}
 
-	// Recompute and verify message hash from public attributes
-	keyCommitmentBytes, err := classical.G1ToBytes(proof.KeyCommitment)
-	if err != nil {
-		return false, fmt.Errorf("failed to serialize key commitment: %w", err)
+	response := proof.Response
+	if response == nil {
+		response = proof.Response1
 	}
-	if len(keyCommitmentBytes) < 48 {
-		return false, errors.New("key commitment serialization failed")
-	}
-	messageInput, err := credential.BuildCredentialMessageInput(keyCommitmentBytes[:48], attributes, expiryTime)
+
+	m2Input, err := credential.BuildAttributeMessageInput(expiryTime, attributes)
 	if err != nil {
 		return false, err
 	}
-	expectedMessage, err := classical.HashToScalar(messageInput, []byte(common.DST_TSIG_CRED))
+	m2, err := classical.HashToScalar(m2Input, []byte(common.DST_TSIG_ATTR))
 	if err != nil {
 		return false, err
 	}
-	expectedMessageBytes, err := classical.ScalarToBytes(expectedMessage)
+	if classical.G1IsIdentity(proof.RandomizedSig.Sigma1) {
+		return false, errors.New("sigma1' must not be the identity point")
+	}
+
+	// V = e(sigma2', G2) / e(sigma1', X + m2*Y2)
+	g2Gen := classical.G2Generator()
+	m2Y2 := classical.G2ScalarMult(m2, issuerPK.PublicY2)
+	xPlusM2Y2 := classical.G2Add(issuerPK.PublicX, m2Y2)
+	eSig2G2 := classical.Pairing(proof.RandomizedSig.Sigma2, g2Gen)
+	eSig1Den := classical.Pairing(proof.RandomizedSig.Sigma1, xPlusM2Y2)
+	eSig1DenInv := &classical.GT{}
+	eSig1DenInv.Inv(eSig1Den)
+	V := classical.GTMul(eSig2G2, eSig1DenInv)
+
+	hSid, err := classical.HashToG1(sessionID, []byte(common.DST_TSIG_PSEUDONYM))
 	if err != nil {
-		return false, fmt.Errorf("credential message scalar serialization: %w", err)
+		return false, err
 	}
-	if proof.MessageHash != expectedMessageBytes {
-		return false, errors.New("credential message hash mismatch")
-	}
-
-	// Bind m to the credential: m is the scalar encoded in messageHash (already tied to K).
-	messageScalar, err := classical.ScalarFromBytes(proof.MessageHash[:])
-	if err != nil {
-		return false, fmt.Errorf("invalid credential message scalar: %w", err)
-	}
-
-	// Enforce well-formed randomized PS signature before the Schnorr-in-GT step.
-	psSig := &classical.PSSignature{
-		Sigma1: proof.RandomizedSig.Sigma1,
-		Sigma2: proof.RandomizedSig.Sigma2,
-	}
-	if !classical.PSVerify(psSig, issuerKP, messageScalar) {
-		return false, errors.New("randomized PS signature verification failed")
-	}
-
-	// Recompute challenge
-	challenge, err := generateCredChallenge(
-		pid, &classical.PSSignature{
-			Sigma1: proof.RandomizedSig.Sigma1,
-			Sigma2: proof.RandomizedSig.Sigma2,
-		},
-		proof.CommitmentGT, proof.KeyCommitment, proof.MessageHash, sessionID,
-		expiryTime, attributes,
+	challenge, err := GenerateJointChallenge(
+		pid, commitmentPid, proof.CommitmentGT, issuerPK,
+		proof.RandomizedSig.Sigma1, proof.RandomizedSig.Sigma2,
+		m2, expiryTime, attributes, hSid, sessionID, []byte(common.DST_CHALLENGE_CRED),
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to regenerate challenge: %w", err)
 	}
 
-	// Compute V = e(sigma2', G2) * e(sigma1', X)^(-1)
-	g2Gen := classical.G2Generator()
-	eSig2G2 := classical.Pairing(proof.RandomizedSig.Sigma2, g2Gen)
-	eSig1X := classical.Pairing(proof.RandomizedSig.Sigma1, issuerKP.PublicX)
-
-	eSig1XInv := &classical.GT{}
-	eSig1XInv.Inv(eSig1X)
-	V := classical.GTMul(eSig2G2, eSig1XInv)
-
-	// LHS = e(sigma1', s*Y)
-	sY := classical.G2ScalarMult(proof.Response1, issuerKP.PublicY)
-	lhs := classical.Pairing(proof.RandomizedSig.Sigma1, sY)
-
-	// RHS = A * V^c
+	// e(sigma1', s*Y1) == A_gt * V^c
+	sY1 := classical.G2ScalarMult(response, issuerPK.PublicY1)
+	lhs := classical.Pairing(proof.RandomizedSig.Sigma1, sY1)
 	Vc := classical.GTExp(V, challenge)
 	rhs := classical.GTMul(proof.CommitmentGT, Vc)
 
@@ -255,12 +349,9 @@ func VerifyCredProof(proof *Proof, pid *classical.G1, issuerKP *classical.PSKeyP
 	if err1 != nil || err2 != nil || len(lhsBytes) != len(rhsBytes) {
 		return false, errors.New("GT element serialization failed")
 	}
-	// Constant-time comparison prevents timing side-channels on the GT equality
-	// check (Schnorr-in-GT final step).
 	if subtle.ConstantTimeCompare(lhsBytes, rhsBytes) != 1 {
-		return false, errors.New("PS proof of knowledge verification failed: e(sigma1', s*Y) != A * V^c")
+		return false, errors.New("Path-B credential proof verification failed")
 	}
-
 	return true, nil
 }
 
@@ -268,15 +359,19 @@ func VerifyCredProof(proof *Proof, pid *classical.G1, issuerKP *classical.PSKeyP
 //
 // Encoding (all fields in order):
 //
-//	pid (48 B) || sigma1' (48 B) || sigma2' (48 B) || A (GT, 576 B)
+//	X (96 B) || Y (96 B)                    ← issuer public key (bound here)
+//	|| pid (48 B) || sigma1' (48 B) || sigma2' (48 B) || A (GT, 576 B)
 //	|| K (48 B) || expiry (8 B) || len(attrs) (4 B) || attrs
 //	|| messageHash (32 B) || len(sessionID) (4 B) || sessionID
 //
+// The issuer public key (X, Y) is the first element so that the challenge is
+// bound to the specific issuer.  Without this binding a transcript produced
+// under one issuer's key could, in principle, be submitted to a verifier using
+// a different key.
+//
 // The session ID is encoded with a 4-byte big-endian length prefix via
-// appendSessionIDCanonical, matching the encoding used in
-// GenerateChallengeWithKeyCommitment (σ-protocol helpers for π_deriv /
-// π_unique).  This ensures a consistent canonical encoding across all three
-// proof types and prevents length-extension ambiguity.
+// appendSessionIDCanonical, matching Path-B challenge encoding and preventing
+// length-extension ambiguity.
 func generateCredChallenge(
 	pid *classical.G1,
 	sig *classical.PSSignature,
@@ -286,7 +381,18 @@ func generateCredChallenge(
 	sessionID []byte,
 	expiryTime int64,
 	attributes []byte,
+	issuerPublicX *classical.G2,
+	issuerPublicY *classical.G2,
 ) (*classical.Scalar, error) {
+	// Bind issuer public key so the challenge is specific to this issuer.
+	xBytes, err := classical.G2ToBytes(issuerPublicX)
+	if err != nil {
+		return nil, errors.New("failed to serialize issuer public key X")
+	}
+	yBytes, err := classical.G2ToBytes(issuerPublicY)
+	if err != nil {
+		return nil, errors.New("failed to serialize issuer public key Y")
+	}
 	pidBytes, err := classical.G1ToBytes(pid)
 	if err != nil {
 		return nil, errors.New("failed to serialize pseudonym")
@@ -308,7 +414,12 @@ func generateCredChallenge(
 		return nil, errors.New("failed to serialize key commitment")
 	}
 
-	input := make([]byte, 0, len(pidBytes)+len(sig1Bytes)+len(sig2Bytes)+len(gtBytes)+len(kcBytes)+8+4+len(attributes)+32+4+len(sessionID))
+	input := make([]byte, 0,
+		len(xBytes)+len(yBytes)+
+			len(pidBytes)+len(sig1Bytes)+len(sig2Bytes)+len(gtBytes)+len(kcBytes)+
+			8+4+len(attributes)+32+4+len(sessionID))
+	input = append(input, xBytes...)
+	input = append(input, yBytes...)
 	input = append(input, pidBytes...)
 	input = append(input, sig1Bytes...)
 	input = append(input, sig2Bytes...)
@@ -317,7 +428,7 @@ func generateCredChallenge(
 	input = appendCredChallengeCredentialBinding(input, expiryTime, attributes)
 	input = append(input, messageHash[:]...)
 	// Use the canonical length-prefixed encoding for sessionID, consistent with
-	// appendSessionIDCanonical used by GenerateChallengeWithKeyCommitment.
+	// Path-B challenge hashing.
 	var err2 error
 	input, err2 = appendSessionIDCanonical(input, sessionID)
 	if err2 != nil {

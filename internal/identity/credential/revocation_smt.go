@@ -48,22 +48,51 @@ type SparseMerkleProof struct {
 func (rl *RevocationList) SparseMerkleRoot() [32]byte {
 	tags := rl.GetAll()
 	levels, defaults := buildSparseMerkleLevels(tags)
-	if len(levels[smtDepth]) == 0 {
+	top := levels[smtDepth]
+	if len(top) == 0 {
 		return defaults[smtDepth]
 	}
-	for _, root := range levels[smtDepth] {
-		return root
+	var first [32]byte
+	n := 0
+	for _, root := range top {
+		if n == 0 {
+			first = root
+		} else if first != root {
+			// This is unreachable for a well-formed SMT build.  Panicking here is
+			// preferable to silently returning the empty-tree default, which would
+			// allow callers to issue non-revocation proofs against a stale root.
+			panic("SparseMerkleRoot: invariant violated — SMT top level contains multiple distinct roots; this is a bug in buildSparseMerkleLevels")
+		}
+		n++
 	}
-	return defaults[smtDepth]
+	return first
+}
+
+// containsAndSnapshot returns whether tag is present and a consistent snapshot of
+// all tags, both captured under a single read lock to eliminate the TOCTOU race
+// between a Contains check and a subsequent GetAll call.
+func (rl *RevocationList) containsAndSnapshot(tag [32]byte) (bool, [][32]byte) {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+	found := rl.creds[tag]
+	all := make([][32]byte, 0, len(rl.creds))
+	for k := range rl.creds {
+		all = append(all, k)
+	}
+	return found, all
 }
 
 // SparseMerkleProof generates a sparse Merkle proof for the given tag.
 // Returns an error if the tag is revoked (membership proof is not allowed for non-revocation).
 func (rl *RevocationList) SparseMerkleProof(tag [32]byte) (*SparseMerkleProof, error) {
-	if rl.Contains(tag) {
+	// Atomically check membership and snapshot the tag set to eliminate the
+	// TOCTOU race: if Contains and GetAll were called separately, a concurrent
+	// Add could insert the tag between them, producing an inconsistent proof
+	// (tag absent per Contains but present in the SMT snapshot per GetAll).
+	found, tags := rl.containsAndSnapshot(tag)
+	if found {
 		return nil, errors.New("tag is revoked")
 	}
-	tags := rl.GetAll()
 	levels, defaults := buildSparseMerkleLevels(tags)
 
 	siblings := make([][32]byte, smtDepth)

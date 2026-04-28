@@ -11,14 +11,40 @@ import (
 	"tsig/internal/identity/zkproof"
 )
 
+func issuePathBCredentialForSecurityBench(b *testing.B, attrs []byte, expiry int64) (*credential.Credential, *classical.PSKeyPair2Public) {
+	b.Helper()
+	issuerKP2, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		b.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+	secret, err := classical.GenerateRandomScalar()
+	if err != nil {
+		b.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		b.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+	req, err := credential.IssueCredentialRequest(sk, attrs, expiry, 0, [32]byte{})
+	if err != nil {
+		b.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req)
+	if err != nil {
+		b.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		b.Fatalf("IssueCredentialFinalize: %v", err)
+	}
+	return cred, issuerKP2.Public()
+}
+
 // BenchmarkUnlinkabilityEntropy measures entropy of pseudonyms for unlinkability verification
 // Higher entropy indicates better unlinkability
 func BenchmarkUnlinkabilityEntropy(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
 	numUsers := 100
 	numSessions := 10
 
@@ -33,10 +59,8 @@ func BenchmarkUnlinkabilityEntropy(b *testing.B) {
 		attributes := []byte("authorized")
 		expiryTime := int64(9999999999)
 
-		cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
-		if err != nil {
-			b.Fatalf("Failed to issue credential: %v", err)
-		}
+		_ = userID
+		cred, _ := issuePathBCredentialForSecurityBench(b, attributes, expiryTime)
 
 		var secretKey [32]byte
 		copy(secretKey[:], cred.SecretKey[:])
@@ -100,11 +124,6 @@ func calculateEntropy(data [][]byte) float64 {
 
 // BenchmarkSybilResistance measures duplicate detection effectiveness
 func BenchmarkSybilResistance(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
 	userID := make([]byte, 32)
 	if _, err := rand.Read(userID); err != nil {
 		b.Fatalf("rand.Read userID: %v", err)
@@ -112,10 +131,8 @@ func BenchmarkSybilResistance(b *testing.B) {
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
-	if err != nil {
-		b.Fatalf("Failed to issue credential: %v", err)
-	}
+	_ = userID
+	cred, _ := issuePathBCredentialForSecurityBench(b, attributes, expiryTime)
 
 	var secretKey [32]byte
 	copy(secretKey[:], cred.SecretKey[:])
@@ -152,19 +169,12 @@ func BenchmarkSybilResistance(b *testing.B) {
 
 // BenchmarkZKProofSoundness measures ZK proof rejection rate for invalid proofs
 func BenchmarkZKProofSoundness(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
 	userID := []byte("soundness_test_user")
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
-	if err != nil {
-		b.Fatalf("Failed to issue credential: %v", err)
-	}
+	_ = userID
+	cred, issuerPK2 := issuePathBCredentialForSecurityBench(b, attributes, expiryTime)
 
 	var secretKey [32]byte
 	copy(secretKey[:], cred.SecretKey[:])
@@ -225,7 +235,7 @@ func BenchmarkZKProofSoundness(b *testing.B) {
 			invalidProof.Response1 = corruptedResp
 		}
 
-		valid, err := zkproof.VerifyCredProof(&invalidProof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+		valid, err := zkproof.VerifyCredProofPathB(&invalidProof, pidG1, issuerPK2, sessionID, cred.Attributes, cred.ExpiryTime)
 		if err != nil || !valid {
 			rejectionCount++
 		}
@@ -241,19 +251,12 @@ func BenchmarkZKProofSoundness(b *testing.B) {
 
 // BenchmarkZKProofCompleteness measures ZK proof acceptance rate for valid proofs
 func BenchmarkZKProofCompleteness(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
 	userID := []byte("completeness_test_user")
 	attributes := []byte("authorized")
 	expiryTime := int64(9999999999)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
-	if err != nil {
-		b.Fatalf("Failed to issue credential: %v", err)
-	}
+	_ = userID
+	cred, issuerPK2 := issuePathBCredentialForSecurityBench(b, attributes, expiryTime)
 
 	var secretKey [32]byte
 	copy(secretKey[:], cred.SecretKey[:])
@@ -276,7 +279,7 @@ func BenchmarkZKProofCompleteness(b *testing.B) {
 			b.Fatalf("Failed to generate proof: %v", err)
 		}
 
-		valid, err := zkproof.VerifyCredProof(proof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+		valid, err := zkproof.VerifyCredProofPathB(proof, pidG1, issuerPK2, sessionID, cred.Attributes, cred.ExpiryTime)
 		if err == nil && valid {
 			acceptanceCount++
 		}

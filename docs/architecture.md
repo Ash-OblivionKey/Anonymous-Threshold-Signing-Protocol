@@ -20,7 +20,7 @@ The implementation exists to **validate the construction**, not to deploy anythi
 
 ---
 
-**Related:** [`README.md`](./README.md), [`project-working.md`](./project-working.md). **Admission + FROST** — below and §§2–11.
+**Related:** [`README.md`](../README.md). **Admission + FROST** — below and §§2–11.
 
 ---
 
@@ -37,13 +37,13 @@ TSIG = Unlinkable admission layer  +  FROST signing (RFC 9591)
 | Layer | Technology |
 |-------|------------|
 | Credential issuance (one-time, offline) | Pointcheval–Sanders signatures on **BLS12-381** |
-| Pseudonym + proofs (each signing round) | **Hash-to-curve** [RFC 9380], **Fiat–Shamir** ZK: \(\pi_{\text{cred}}\), \(\pi_{\text{deriv}}\), \(\pi_{\text{unique}}\) (**required**). \(\pi_{\text{nonrev}}\) only if the **revocation extension** is deployed (see below). |
+| Pseudonym + proofs (each signing round) | **Hash-to-curve** [RFC 9380], **Fiat–Shamir** ZK: \(\pi_{\text{cred}}\), \(\pi_{\text{deriv}}\) (**required in current verifier**). `UniqueProof` is carried for legacy wire compatibility and is not verified. \(\pi_{\text{nonrev}}\) is reserved for revocation extension migration. |
 | Signing after admission | **FROST** [RFC 9591] — two-round threshold Schnorr |
 | Implementation | **Go**, **Cloudflare Circl** (and dependencies as pinned in `go.mod`) |
 
-**Specification-complete TSIG (minimal, normative):** PS issuance + the three admission proofs above + **FROST** after `AdmissionVerify`. That set is **closed** — it is what “finishing TSIG” means cryptographically.
+**Current implementation baseline:** PS issuance + \(\pi_{\text{cred}}\) + \(\pi_{\text{deriv}}\) + **FROST** after `AdmissionVerify`.
 
-**Revocation extension (separate, optional at the product level):** Proving non-revocation via SMT + \(\pi_{\text{nonrev}}\) uses **Groth16** in this codebase. You **do not** need Groth16 to deliver minimal TSIG. If you **enable** revocation checking, Groth16 is **required for that extension** — there is no second, weaker path for \(\pi_{\text{nonrev}}\) within this design.
+**Revocation extension status:** Groth16 + SMT code and artifacts exist in the codebase, but the current admission verifier rejects non-empty revocation lists pending revocation-tag migration to Path-B (`VerifyZKProof`).
 
 **Plain English:**
 
@@ -75,9 +75,9 @@ internal/
   identity/
     credential/          PS credentials on BLS12-381
     pseudonym/           pid = k_i · HashToG1(round_id)
-    zkproof/             π_cred, π_deriv, π_unique (+ π_nonrev if revocation extension)
+    zkproof/             π_cred, π_deriv (+ legacy UniqueProof field; π_nonrev pending migration)
   protocol/
-    coordinator/         admission, session orchestration, FROST aggregation hooks
+    coordinator/         admission, round orchestration, FROST aggregation hooks
     frost/               RFC 9591 FROST signing
 cmd/
   issuer/
@@ -106,6 +106,7 @@ cmd/
 10. [FROST integration (post-admission)](#10-frost-integration-post-admission)
 11. [Privacy analysis and scope boundaries](#11-privacy-analysis-and-scope-boundaries)
 12. [Implementation completion criteria](#12-implementation-completion-criteria)
+13. [Status and references](#13-status-and-references)
 
 ---
 
@@ -113,7 +114,7 @@ cmd/
 
 This architecture enables **threshold signing** where signers remain **unlinkable across multiple signing rounds**: a coordinator orchestrating \(t\)-of-\(n\) FROST signing rounds **cannot link which signers participate across rounds** at the **pseudonym** layer, under the same DDH-style argument as for round pseudonyms in this document. **Admission** (who may join a round under policy) is separated from **signing** (FROST nonces, partial signatures, aggregation).
 
-**Cryptographic scope (fixed layers):** The **admission layer** is BLS12-381, Pointcheval–Sanders, and Fiat–Shamir proofs for \(\pi_{\text{cred}}\), \(\pi_{\text{deriv}}\), \(\pi_{\text{unique}}\). **Groth16** appears **only** in the **revocation extension** (\(\pi_{\text{nonrev}}\)), not in minimal TSIG. **FROST** runs on a **prime-order signing curve** ([RFC 9591]); the concrete curve is a **documented implementation parameter** (see `project-working.md`), not an open-ended design space. BLS12-381 is the credential and pseudonym curve; any binding between credential identifiers and the FROST group key must be **specified explicitly** in implementation and policy.
+**Cryptographic scope (fixed layers):** The **admission layer** is BLS12-381, Pointcheval–Sanders, and Fiat–Shamir proofs for \(\pi_{\text{cred}}\), \(\pi_{\text{deriv}}\). `UniqueProof` remains in the wire bundle for compatibility but is not checked by `VerifyZKProof`. **Groth16** appears only in the **revocation extension** code path; current admission rejects non-empty revocation lists pending migration. **FROST** runs on a **prime-order signing curve** ([RFC 9591]); in this reference implementation the ciphersuite is **FROST(ristretto255, SHA-512)** (Section 10.1). BLS12-381 is the credential and pseudonym curve; any binding between credential identifiers and the FROST group key must be **specified explicitly** in implementation and policy.
 
 ### 1.1 Core Components
 
@@ -152,14 +153,14 @@ This architecture enables **threshold signing** where signers remain **unlinkabl
 
 ### 2.3 Layer 3 — Zero-Knowledge Validation
 
-**Purpose:** Prove credential validity, correct derivation, and uniqueness without revealing identity.
+**Purpose:** Prove credential validity and correct derivation without revealing identity.
 
 | Proof | Statement (TSIG semantics) | Protocol |
 |-------|---------------------------|----------|
 | π_cred | Prover knows `k` with `K = k·G1` **and** holds a valid PS credential whose message `m` binds `K` to issuer policy (**including key-share / group membership**). Same *algebra* as before: randomized PS signature on `m` + Schnorr-in-GT. | PS verify + Schnorr PoK in GT (Section 4.2) |
 | π_deriv | `pid = k * H_round` and `K = k * G1` | Schnorr DLog equality |
-| π_unique | Same as π_deriv; independent Fiat–Shamir challenge | Schnorr DLog equality |
-| π_nonrev | Revocation tag not in SMT | Groth16 (**only if** revocation extension is enabled; not part of minimal TSIG) |
+| π_unique | Same as π_deriv; independent Fiat–Shamir challenge | Present in wire format for compatibility; not verified in current admission path |
+| π_nonrev | Revocation tag not in SMT | Groth16 path exists; current admission path rejects non-empty revocation lists pending migration |
 
 ### 2.4 Layer 4 — FROST Signing
 
@@ -189,8 +190,8 @@ This architecture enables **threshold signing** where signers remain **unlinkabl
        |                       |--- Round Announcement ---|
        |                       |    (round_id, policy)     |
        |                   Derive pid = k_i * H_round     |
-       |                   Generate (pi_cred, pi_deriv,    |
-       |                             pi_unique [, pi_nonrev]) |
+       |                   Generate (pi_cred, pi_deriv      |
+       |                             [, legacy pi_unique] [, pi_nonrev]) |
        |                       |                           |
        |                       |--- (pid, ZK proofs) ----->|
        |                       |                           |
@@ -224,10 +225,10 @@ Consolidated verifier for one admission request. **Reference implementation (con
 1. Verify `round_id` matches the active round; reject otherwise.
 2. **Duplicate / capacity checks:** If `pid` already admitted, or round full / closed / past deadline, reject.
 3. **`π_cred`:** `VerifyCredProof` in the order given in Section 8.3 (PS before Schnorr-in-GT).
-4. **Key consistency:** `K` equal across `CredProof`, `DerivProof`, `UniqueProof`.
-5. **`π_deriv` / `π_unique`:** Schnorr verification; verifier recomputes `H_round = HashToG1(round_id, DST_TSIG_PSEUDONYM)`.
+4. **`π_deriv`:** Schnorr verification; verifier recomputes `H_round = HashToG1(round_id, DST_TSIG_PSEUDONYM)`.
+5. **Legacy fields:** `UniqueProof` may be present on wire but is not used by current verifier.
 6. **Policies:** Expiry, attributes, **group / share-index** policy if encoded in `attrs`.
-7. **`π_nonrev`** if revocation list non-empty.
+7. **Revocation list handling:** if revocation list is non-empty, current verifier rejects admission pending Path-B revocation migration.
 8. **Admit:** Insert `pid` under lock.
 
 ---
@@ -273,7 +274,7 @@ sigma' = (t * sigma_1, t * sigma_2)
 
 **Key property:** Randomization `t` is never disclosed; different rounds yield independent-looking presentation transcripts.
 
-**K cross-proof consistency (Step 4 of `VerifyZKProof`):** All three proofs in the bundle (π_cred, π_deriv, π_unique) each embed a `KeyCommitment` field carrying `K = k·G₁`. `VerifyZKProof` serializes all three and compares them with `crypto/subtle.ConstantTimeCompare` before accepting the bundle. Without this check, an adversary could present a valid π_cred for key `k₁` alongside valid π_deriv / π_unique for a different key `k₂` — each proof would pass in isolation but together they would not represent a coherent credential holder.
+**Path-B verifier behavior:** `VerifyZKProof` verifies credential possession and derivation using a joint transcript path for Path-B issuer keys. `UniqueProof` is ignored by design in this path.
 
 ### 4.3 Derivation Proof π_deriv
 
@@ -281,92 +282,24 @@ Proves `pid = k * H_round` and `K = k * G1`. Verifier recomputes `H_round = Hash
 
 ### 4.4 Uniqueness Proof π_unique
 
-Same algebraic statement as π_deriv with an independent Fiat–Shamir domain (`DST_CHALLENGE_UNIQUE`). **Sybil resistance within a round** is enforced by the coordinator’s duplicate-`pid` map; π_unique does not prove a strictly stronger relation than π_deriv.
+Same algebraic statement as π_deriv with an independent Fiat–Shamir domain (`DST_CHALLENGE_UNIQUE`). In the current codebase this proof is kept only for wire compatibility and is not verified by `VerifyZKProof`. Sybil resistance in admission is enforced by duplicate-`pid` checks at the coordinator.
 
 ### 4.5 Non-Revocation Proof π_nonrev (revocation extension only)
 
-Applies **only** when the deployment enables revocation checking. **Groth16 + SMT** is the defined path for \(\pi_{\text{nonrev}}\) here — there is no “light” alternative within this specification.
+Applies only when revocation checking is enabled. This design uses one path: Groth16 proof over an SMT non-membership statement. Current admission verification rejects non-empty revocation lists until revocation-tag migration is completed in the Path-B verifier.
 
-#### 4.5.1 Revocation structure
+Architecture summary:
+- Revocation tag: `SHA-256(K || epochSalt || DST_TSIG_REVOKE)`.
+- Tree model: sparse Merkle tree, depth 256, coordinator publishes the epoch root.
+- Statement: prover shows the tag maps to an empty leaf under the published root.
+- Proof system: Groth16 circuit over BLS12-381 (`internal/identity/zkproof/nonrevocation_zk.go`).
+- Binding: `KeyCommitment` is a public input, so non-revocation proof is tied to the same credential key commitment used by admission proofs.
 
-Revoked credentials are stored in a **Sparse Merkle Tree (SMT)** with **depth 256**. The tree has 2²⁵⁶ possible leaf positions — effectively unlimited — so collisions on revocation IDs are computationally impossible. Most leaves are empty. Each revoked credential occupies exactly one leaf.
-
-The **revocation tag** for a credential is derived as:
-
-```
-revocationTag = SHA-256(K || epochSalt || DST_TSIG_REVOKE)
-```
-
-where `K` is the 48-byte compressed G1 key commitment and `epochSalt` is a 32-byte per-epoch random value. The epoch salt prevents replay of non-revocation proofs across revocation epochs. The coordinator publishes the SMT root (32 bytes) at the start of each epoch.
-
-A signer proves non-revocation by demonstrating knowledge of a valid **Merkle non-membership path** — a sequence of 256 sibling hashes leading from an **empty leaf** at position `revocationTag` to the published root. This is proven **inside a ZK-SNARK** so the verifier learns nothing about the signer's identity.
-
-#### 4.5.2 Circuit structure
-
-The non-revocation circuit (`internal/identity/zkproof/nonrevocation_zk.go`) is a **Groth16 circuit over BLS12-381**.
-
-**Public inputs (112 bytes total):**
-
-| Field | Size | Meaning |
-|-------|------|---------|
-| `KeyCommitment` | 48 bytes | K = k·G₁ (links proof to credential) |
-| `EpochSalt` | 32 bytes | Epoch-specific salt (anti-replay) |
-| `MerkleRoot` | 32 bytes | Published SMT root for this epoch |
-
-**Secret inputs (private witness):**
-
-| Field | Size | Meaning |
-|-------|------|---------|
-| `Siblings[256]` | 256 × 32 bytes | Sibling hashes for the 256-level Merkle path |
-
-**Circuit logic:**
-
-1. Compute `tag = SHA-256(KeyCommitment || EpochSalt || DST_TSIG_REVOKE)` inside the circuit.
-2. Decompose `tag` into 256 bits (LSB first) — one bit per tree level.
-3. Walk 256 levels: at each level, use the bit to select left/right, then compute `SHA-256(0x01 || left || right)`.
-4. Assert the final hash equals `MerkleRoot`.
-
-The proof establishes: “I know 256 sibling hashes that, combined with my revocation tag, reconstruct the published root, and the leaf at my tag position is empty (zero-hash).”
-
-#### 4.5.3 Constraint count
-
-SHA-256 is not ZK-friendly. Implementing it as a gnark circuit requires approximately **50,000 R1CS constraints** per invocation. The circuit executes SHA-256 once for the initial tag computation and once per tree level:
-
-```
-1 SHA-256 (compute tag)              ≈    50,000 constraints
-256 SHA-256 (one per Merkle level)   ≈ 12,800,000 constraints
-Bit decomposition + select gadgets   ≈    485,000 constraints
-─────────────────────────────────────────────────────────────
-Total                                ≈ 13,335,445 constraints
-```
-
-This matches the output reported by gnark at compile time (`nbConstraints=13335445`).
-
-**Depth-vs-cost tradeoff:** Reducing depth to 32 would yield ~1.6M constraints (8× smaller, significantly faster setup and proving) but limits the tree to 2³² ≈ 4 billion entries. Depth 256 gives unlimited practical capacity at the cost of ~30–46 GB RAM during one-time trusted setup. The depth is a **deployment parameter** — the circuit must be recompiled if changed.
-
-#### 4.5.4 Curve choice
-
-The circuit is instantiated over **BLS12-381** — the same curve used for PS credentials and pseudonyms throughout the admission layer. This means:
-
-- The 48-byte `KeyCommitment` (a G₁ point on BLS12-381) is passed directly as a public circuit input without re-encoding or cross-curve translation.
-- The verifier shares field arithmetic with the rest of the ZK bundle, keeping the verifying key compact (~few KB).
-- The prover (signer) uses the same elliptic curve library (`gnark-crypto/ecc/bls12381`) as the rest of the credential layer.
-
-#### 4.5.5 Trusted setup artifacts
-
-Groth16 requires a one-time **trusted setup** (Common Reference String generation). Three artifacts are produced:
-
-| File | Contents | Size | Used by |
-|------|----------|------|---------|
-| `r1cs.bin` | Compiled R1CS constraint system (13.3M constraints) | ~MB | Prover + verifier |
-| `pk.bin` | Proving key — SRS points proportional to circuit size | ~1–2 GB | Prover (signer) only |
-| `vk.bin` | Verifying key — constant size | ~KB | Verifier (coordinator) only |
-
-The setup generates random “toxic waste” scalars, uses them to produce `pk` and `vk`, and must then discard them. If the toxic waste is recovered, an adversary could forge non-revocation proofs. In the reference implementation, setup is performed locally via `groth16.Setup` (single-party CRS). A production deployment should use an **audited multi-party computation ceremony**.
-
-**RAM requirement:** ~30–46 GB peak during `groth16.Setup` for 13.3M constraints on BLS12-381. Setup runs once per machine; subsequent proof generation and verification use the cached artifacts and require only a few hundred MB.
-
-**Integrity:** `pk.bin` is accompanied by `pk.sha256`; the key loader verifies the SHA-256 checksum before use (`nonrevocation_groth16_keys.go:tryLoadGroth16Keys`).
+Implementation constraints (for planning and capacity):
+- Constraint scale is high (~13.3M constraints for current depth-256 circuit).
+- Trusted setup is required; setup artifacts include `r1cs.bin`, `pk.bin`, and `vk.bin`.
+- `pk.bin` integrity is checked via `pk.sha256` before loading.
+- Setup is one-time but resource-heavy; key generation trust remains a deployment assumption.
 
 ### 4.6 Pseudonym Derivation
 
@@ -435,10 +368,21 @@ Coordinator verifies credentials and policy without learning long-term identity 
 - May try to **link signing participants across rounds** (mitigated at **pseudonym** layer; not claimed for partial-sig metadata).
 - May try to exclude valid signers.
 - May observe **nonce commitments and partial signatures** during FROST.
+- **With trusted-dealer keygen:** holds all generated FROST secret shares during `TrustedDealerKeyGen` before distributing them. A *malicious* coordinator could retain these shares and reconstruct the group signing key, allowing it to forge signatures on arbitrary messages without any participant involvement. See §10.5 for full analysis.
 
-**Limitations:**
+**Limitations (honest-but-curious coordinator):**
 - Cannot forge credentials without issuer key.
 - Cannot break DDH in G1 or ROM modelling for **admission** proofs.
+- Cannot link a signer across rounds — pseudonyms are round-specific (`pid = k·HashToG1(round_id)`) and are the only identifiers the admission layer presents.
+
+**The two coordinator trust levels:**
+
+| Coordinator model | Unlinkability holds? | Unforgeability holds? |
+|-------------------|---------------------|----------------------|
+| **Honest-but-curious** (follows protocol, tries to learn) | **Yes** — pseudonyms change each round | **Yes** — shares are distributed and discarded |
+| **Malicious** (deviates from protocol) | **Yes** — admission ZK proofs do not reveal identity regardless | **No** — coordinator already knows all shares from keygen; can forge |
+
+**Canonical trust framing:** Trusted-dealer key generation impacts **unforgeability** only. It does not change the admission-layer pseudonym statement. Any claim about full signing-activity privacy must include FROST-layer metadata scope (partials, commitments, aggregator view).
 
 **Security guarantee:** Pseudonym-level indistinguishability for the admission view **does not** assert unlinkability of **FROST-level** artefacts.
 
@@ -464,8 +408,8 @@ Traffic analysis; mitigations (Tor, TLS) as in operational docs.
 
 The code is a **research artifact**, not a production deployment profile. Additional assumptions beyond §§6.1–6.2:
 
-- **Trusted-dealer key generation:** The coordinator runs `TrustedDealerKeyGen` to produce key shares and distributes each share to its signer via `POST /frost/key-share`. Signers hold their own secret share and execute Round 1 (`POST /frost/commitment`) and Round 2 (`POST /frost/partial-sig`) locally; the coordinator only aggregates. Treat the coordinator as **fully trusted** for key distribution integrity (trusted-dealer model); a DKG-based alternative is deferred to future work.
-- **Groth16 non-revocation:** Proving/verifying keys are produced by local `groth16.Setup` (per-machine CRS). A real deployment should use an **audited or multi-party** trusted setup. On disk, `pk.bin` is accompanied by `pk.sha256`; the loader verifies the hash, but **filesystem access control** remains essential.
+- **Trusted-dealer key generation:** The coordinator runs `TrustedDealerKeyGen` to produce FROST key shares and distributes each share to its signer via `POST /frost/key-share` (authenticated with a Schnorr proof-of-key-ownership). During key generation the coordinator holds all `t` secret shares simultaneously. The **security assumption** is that the coordinator is *honest-but-curious*: it follows the key distribution protocol faithfully and discards shares after sending. A *malicious* coordinator that retains shares breaks threshold unforgeability — it can sign without any participants. This assumption does **not** affect the unlinkability claim; see §6.1.1 and §10.5 for the full treatment. DKG is the standard remedy and is explicitly deferred to future work (§10.5).
+- **Groth16 non-revocation:** Proving/verifying keys are produced by local `groth16.Setup` (per-machine CRS). The toxic waste (secret trapdoor τ) exists in process memory during setup and is discarded by the GC — it is never written to disk. Any process with memory access at setup time could extract τ and forge non-revocation proofs. A real deployment should use an audited multi-party trusted setup (e.g. Powers-of-Tau). On disk, `pk.bin` is accompanied by `pk.sha256`; the loader verifies the hash, but **filesystem access control** remains essential.
 - **TLS:** `TSIG_TLS_INSECURE_SKIP_VERIFY` / `-tls-insecure` disables server certificate verification — **development only** (a warning is logged when enabled).
 
 ---
@@ -509,7 +453,7 @@ All DSTs are defined in `internal/crypto/common/dst.go`. The wire-format prefix 
 | `DST_TSIG_PSEUDONYM` | `UMPC_BLS12381_XMD:SHA-256_PSEUDONYM_` | `H_round = HashToG1(round_id, DST)` — pseudonym base point |
 | `DST_CHALLENGE_CRED` | `UMPC_BLS12381_XMD:SHA-256_CHALLENGE_CRED_` | Fiat–Shamir challenge for π_cred |
 | `DST_CHALLENGE_DERIV` | `UMPC_BLS12381_XMD:SHA-256_CHALLENGE_DERIV_` | Fiat–Shamir challenge for π_deriv |
-| `DST_CHALLENGE_UNIQUE` | `UMPC_BLS12381_XMD:SHA-256_CHALLENGE_UNIQUE_` | Fiat–Shamir challenge for π_unique |
+| `DST_CHALLENGE_UNIQUE` | `UMPC_BLS12381_XMD:SHA-256_CHALLENGE_UNIQUE_` | Fiat–Shamir challenge for legacy π_unique (not checked by current verifier) |
 | `DST_TSIG_REVOKE` | `UMPC_BLS12381_XMD:SHA-256_REVOKE_` | Revocation tag: `SHA-256(K ‖ epochSalt ‖ DST_TSIG_REVOKE)` |
 | `DST_TSIG_REVOKE_SNAPSHOT` | `UMPC_BLS12381_XMD:SHA-256_REVOKE_SNAPSHOT_` | Revocation snapshot signing |
 | `DST_TSIG_CRED` | `UMPC_BLS12381_XMD:SHA-256_CRED_` | Credential message hashing |
@@ -558,7 +502,20 @@ m       = HashToScalar(m_input, DST_TSIG_CRED)
 
 The explicit `len(attrs)` field prevents length-extension confusion between the expiry and attribute boundaries.
 
-**ZK bundle:** `CredProof`, `DerivProof`, `UniqueProof` are **always** present for admission; `NonRevProof` is present **iff** the revocation extension is used.
+**Credential issuance request (`CredentialRequest` wire type):**
+
+```go
+type CredentialRequest struct {
+    UserID         []byte
+    Attributes     []byte
+    KeyShareIndex  uint32   `json:"key_share_index,omitempty"`
+    SigningGroupID [32]byte `json:"signing_group_id,omitempty"`
+}
+```
+
+`KeyShareIndex` and `SigningGroupID` in the HTTP request carry the same values that will be encoded by `EncodePolicyAttrs` into the 36-byte policy prefix of `Credential.Attributes`. The HTTP issuer passes them directly to `IssueCredential`; the resulting credential's `Attributes` field embeds them so the PS signature commits to the signer's group membership. `KeyShareIndex = 0` and a zero `SigningGroupID` mean legacy / no policy binding.
+
+**ZK bundle:** current admission verification uses `CredProof` and `DerivProof`. `UniqueProof` is retained for wire compatibility and not checked. `NonRevProof` is part of the revocation migration path and is not currently accepted when the revocation list is non-empty.
 
 **VerifyCredProof order:** As specified in Section 4.2.
 
@@ -572,7 +529,7 @@ internal/
   protocol/coordinator/    Rounds/sessions, admission, FROST orchestration; message handlers
   protocol/frost/          RFC 9591 FROST signing (must be the only signing path; see §12)
   protocol/messages/       Wire types
-  protocol/transport/      HTTP; TLS is a **deployment** concern (see `project-working.md`)
+  protocol/transport/      HTTP; TLS is a **deployment** concern
 cmd/
   issuer/                  Offline / dev credential issuance
   coordinator/             HTTP coordinator
@@ -676,13 +633,19 @@ The normative protocol in §10.2 is **distributed**: each signer holds a key sha
 
 | Aspect | Ideal deployment (RFC 9591) | Reference implementation |
 |--------|-----------------------------|---------------------------|
-| Key generation | DKG among signers | **Trusted dealer:** coordinator runs `TrustedDealerKeyGen(t, n)` in `PrepareFROSTKeys` when the admitted count reaches the threshold; shares are delivered to signers over HTTP (`POST /frost/key-share`). |
+| Key generation | DKG among signers | **Trusted dealer:** coordinator runs `TrustedDealerKeyGen(t, t)` in `PrepareFROSTKeys` when the admitted count reaches the threshold; shares are delivered to signers over HTTP (`POST /frost/key-share`). |
 | Round 1 nonces | Each signer generates locally | **Signers** run `frost.Commit` locally; commitments are posted (`POST /frost/commitment`). Coordinator publishes the full list (`GET /frost/commitment-list`). |
 | Round 2 partials | Each signer computes locally | **Signers** run `frost.Sign` locally; partials are posted (`POST /frost/partial-sig`). |
 | Aggregation | Any aggregator | **Coordinator** runs `FinalizeDistributedFROSTSigning` (`protocol_flow.go`) after collecting t partial signatures. |
 | Signer count | t-of-n (t ≤ n) | **n = t** (exact threshold signing set for this artifact). |
 
-**Message signed:** `msg = session.SessionID` (via `FROSTMessageToSign`), unless a deployment overrides it. Production systems should sign an application-defined message agreed by all parties.
+**t-of-t limitation:** `TrustedDealerKeyGen` is called with `(t, t, …)` — threshold equals the total signer count. This is **t-of-t signing, not general t-of-n**. Every admitted signer must participate; there is no tolerance for absent signers once a round starts. A general t-of-n deployment (n > t admitted, any t can sign) would require a different keygen/DKG model and share distribution strategy; that is deferred to future work.
+
+**KeyShareIndex behavior:** in `PrepareFROSTKeys`, credential `KeyShareIndex` is informational only. Actual FROST indices are coordinator-assigned as `1..t` over the selected admitted participants.
+
+**Relay:** The coordinator provides a per-round in-memory relay channel (`MessageTypeRelayForward` / `MessageTypeRelayPoll`) for participants to exchange messages without direct peer-to-peer contact. Payloads and queue depth are bounded by constants in `internal/crypto/common/limits.go`. The relay is not durable: messages are lost if the coordinator restarts before they are polled.
+
+**Message signed:** In the current code path, `msg = session.SessionID` (via `FROSTMessageToSign`) as the round context identifier, unless a deployment overrides it. Production systems should sign an application-defined message agreed by all parties.
 
 **Trigger:** After threshold admission, the coordinator prepares key material (`PrepareFROSTKeys`). Signing completes when each of the t admitted signers has finished the **`participate`** flow (`cmd/signer`) so that partial signatures are aggregated. The legacy **`MessageTypeInputSubmission`** path is **deprecated** (`ProcessInputSubmission` returns `ErrInputSubmissionDeprecated`); it does not run FROST.
 
@@ -692,7 +655,18 @@ The normative protocol in §10.2 is **distributed**: each signer holds a key sha
 ```
 `R` and `Z` are the Ristretto255 group element and scalar of the final signature. `GPK` is the group public key. `threshold` is the FROST signing threshold t; `admitted` is the total admitted participant count (may equal t in the reference model).
 
-### 10.4 Two-curve architecture
+### 10.4 Trusted Dealer vs. DKG — Security Analysis and Future Work
+
+The reference implementation uses trusted-dealer key generation (`TrustedDealerKeyGen`) for FROST shares. This means:
+
+- Admission-layer unlinkability claims are unchanged.
+- Signing-layer unforgeability requires an honest-but-curious coordinator that discards key material after distribution.
+
+Pedersen-style DKG removes this trust assumption and is the architectural upgrade path for a deployment that needs malicious-coordinator resilience at the signing layer.
+
+---
+
+### 10.5 Two-curve architecture
 
 The system operates on **two separate elliptic curves**:
 
@@ -701,7 +675,7 @@ The system operates on **two separate elliptic curves**:
 | Credential / pseudonym / ZK | BLS12-381 | PS signatures, G1/G2/GT pairings, hash-to-curve |
 | FROST signing | Ristretto255 | Schnorr threshold signatures |
 
-These two domains are deliberately separate. The credential layer proves *who* is allowed to sign; the FROST layer performs the actual signing. The reference implementation binds policy to the session’s FROST key material by requiring all \(t\) admitted signers to share the same `SigningGroupID` (from the credential policy prefix) before `TrustedDealerKeyGen`, storing it in `session.FROSTSigningGroupID`, and having signers verify `KeyShareResponse.SigningGroupID` against their credential before Round 1 (**§12** item 3). Deployments may add further policy beyond that check.
+These two domains are deliberately separate. The credential layer proves *who* is allowed to sign; the FROST layer performs the actual signing. The reference implementation binds policy to the round's FROST key material by requiring all \(t\) admitted signers to share the same `SigningGroupID` (from the credential policy prefix) before `TrustedDealerKeyGen`, storing it in `session.FROSTSigningGroupID`, and having signers verify `KeyShareResponse.SigningGroupID` against their credential before Round 1 (**§12** item 3). Deployments may add further policy beyond that check.
 
 **Coordinator role:** Acts as aggregator (sees all partials). **Neither** aggregator visibility into partials and nonces, **nor** FROST signing-side metadata, is covered by the admission-layer pseudonym guarantee (Section 5.1.7).
 
@@ -711,7 +685,7 @@ These two domains are deliberately separate. The credential layer proves *who* i
 
 ### 11.1 Admission layer (unchanged claims)
 
-- **Pseudonym unlinkability across rounds** for the **handles** `pid` under DDH + ROM, **given** visible `K_i` and policy fields (same limitation as in §11: coordinator can link by **`K_i`** if it records it).
+- **Pseudonym unlinkability across rounds** for the **handles** `pid` under DDH + ROM, **given** visible `K_i` and policy fields (if the coordinator records stable `K_i` values, those values themselves can be used for linkage).
 
 ### 11.2 What FROST adds (and does not guarantee)
 
@@ -735,13 +709,19 @@ TSIG is **defined** in [TSIG scope](#tsig-scope-normative). For the **reference 
 
 **Revocation (\(\pi_{\text{nonrev}}\), Groth16)** is **not** on this list: it is an **extension**. Track it separately; minimal TSIG is complete without it.
 
-**Why FROST:** [RFC 9591], two online rounds, coordinator-shaped session flow, fixed signer indices (§5.1.7, §11 — coordinator still sees signing-side metadata).
+**Why FROST:** [RFC 9591], two online rounds, coordinator-shaped round flow, fixed signer indices (§5.1.7, §11 — coordinator still sees signing-side metadata).
 
 ---
 
-**Document Version:** 5.1 (TSIG = admission + FROST; distributed signing rounds)  
-**Last Updated:** 2026-03-27  
-**Status:** Experimental Research Architecture Specification  
+## 13. Status and references
+
+This document specifies architecture and cryptographic scope only. Build/run instructions, benchmark procedures, and operational deployment guidance belong in `README.md` and project runbooks.
+
+---
+
+**Document Version:** 5.4 (architecture-only revision)
+**Last Updated:** 2026-04-28
+**Status:** Experimental Research Architecture Specification
 **Project Type:** Research — NOT FOR PRODUCTION USE  
 
 **References:**  
@@ -750,4 +730,4 @@ TSIG is **defined** in [TSIG scope](#tsig-scope-normative). For the **reference 
 - [RFC 9380] “Hashing to Elliptic Curves,” IETF RFC 9380.  
 - [RFC 9591] D. Connolly, C. Komlo, I. Goldberg, and C. A. Wood, “The Flexible Round-Optimized Schnorr Threshold (FROST) Protocol for Two-Round Schnorr Signatures,” IETF RFC 9591.  
 
-**Related documents:** [README.md](../README.md), [project-working.md](./project-working.md).
+**Related documents:** [README.md](../README.md).

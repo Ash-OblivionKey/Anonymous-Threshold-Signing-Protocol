@@ -1,6 +1,7 @@
 package benchmark_test
 
 import (
+	"crypto/rand"
 	"fmt"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 )
 
 // BenchmarkEndToEndFlowClassical benchmarks the client-side credential flow (Classical).
-// Measures: Credential issuance + Pseudonym derivation + ZK proof generation (CredProof + DerivProof + UniqueProof).
+// Measures: Credential issuance + Pseudonym derivation + ZK proof generation (CredProof + DerivProof).
+// Matches the production signer: π_unique is NOT generated (removed in audit; sybil resistance
+// is enforced by the coordinator's duplicate-pid map — see architecture.md §4.4).
 // Does NOT include coordinator submission or FROST signing.
 // See BenchmarkProtocolFlowWithParticipants for admission benchmarks.
 func BenchmarkEndToEndFlowClassical(b *testing.B) {
@@ -56,11 +59,7 @@ func BenchmarkEndToEndFlowClassical(b *testing.B) {
 		if err != nil {
 			b.Fatalf("Failed to generate deriv proof: %v", err)
 		}
-
-		_, err = zkproof.GenerateUniqueProof(secretKey, pidG1, sessionID)
-		if err != nil {
-			b.Fatalf("Failed to generate unique proof: %v", err)
-		}
+		// π_unique intentionally omitted: production signer does not generate it.
 	}
 }
 
@@ -72,66 +71,52 @@ func BenchmarkProtocolFlowWithParticipants(b *testing.B) {
 
 	for _, numParticipants := range participantCounts {
 		b.Run(fmt.Sprintf("Participants_%d", numParticipants), func(b *testing.B) {
-			issuerKeyPair, err := classical.GeneratePSKeyPair()
+			issuerKeyPair, err := classical.GeneratePSKeyPair2()
 			if err != nil {
-				b.Fatalf("Failed to generate issuer key pair: %v", err)
+				b.Fatalf("Failed to generate Path-B issuer key pair: %v", err)
 			}
 
 			// Issue credentials once — they are session-independent.
 			credentials := make([]*credential.Credential, numParticipants)
-			secretKeys := make([][32]byte, numParticipants)
 
 			for i := 0; i < numParticipants; i++ {
-				userID := []byte(fmt.Sprintf("benchmark_user_%d", i))
 				attributes := []byte("authorized")
 				expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-
-				cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
+				var sk [32]byte
+				if _, err := rand.Read(sk[:]); err != nil {
+					b.Fatalf("rand.Read secret key: %v", err)
+				}
+				req, err := credential.IssueCredentialRequest(sk, attributes, expiryTime, 0, [32]byte{})
 				if err != nil {
-					b.Fatalf("Failed to issue credential: %v", err)
+					b.Fatalf("IssueCredentialRequest: %v", err)
+				}
+				sig, err := credential.IssueCredentialSign(issuerKeyPair, req)
+				if err != nil {
+					b.Fatalf("IssueCredentialSign: %v", err)
+				}
+				cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKeyPair.Public(), req.Attributes, req.ExpiryTime)
+				if err != nil {
+					b.Fatalf("IssueCredentialFinalize: %v", err)
 				}
 				credentials[i] = cred
-				copy(secretKeys[i][:], cred.SecretKey[:])
 			}
 
 			b.ResetTimer()
 			b.ReportAllocs()
 
 			for i := 0; i < b.N; i++ {
-				// Fresh session per iteration: pseudonyms derived from secretKeys[j]+sessionID
+				// Fresh session per iteration: admissions use fresh session-bound pseudonyms.
 				// are unique, so every admission goes through full ZK verification.
 				sessionID := []byte(fmt.Sprintf("bench_flow_%d_%d", numParticipants, i))
-				flow := coordinator.NewProtocolFlow(issuerKeyPair)
+				flow := coordinator.NewProtocolFlow(issuerKeyPair.Public())
 				if err := flow.InitializeSession(sessionID, numParticipants, numParticipants*2, "sum"); err != nil {
 					b.Fatalf("Failed to initialize session: %v", err)
 				}
 
 				for j := 0; j < numParticipants; j++ {
-					_, derivData, err := pseudonym.DerivePseudonym(secretKeys[j], sessionID)
+					zkProofBundle, currentPseudonym, err := zkproof.GenerateAdmissionBundle(credentials[j], sessionID)
 					if err != nil {
-						b.Fatalf("Failed to derive pseudonym: %v", err)
-					}
-					currentPseudonym := derivData.Pseudonym
-
-					credProof, err := zkproof.GenerateCredProof(credentials[j], currentPseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("Failed to generate cred proof: %v", err)
-					}
-
-					derivProof, err := zkproof.GenerateDerivProof(secretKeys[j], currentPseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("Failed to generate deriv proof: %v", err)
-					}
-
-					uniqueProof, err := zkproof.GenerateUniqueProof(secretKeys[j], currentPseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("Failed to generate unique proof: %v", err)
-					}
-
-					zkProofBundle := &zkproof.ZKProof{
-						CredProof:   *credProof,
-						DerivProof:  *derivProof,
-						UniqueProof: *uniqueProof,
+						b.Fatalf("GenerateAdmissionBundle: %v", err)
 					}
 
 					zkProofBytes, err := messages.SerializeZKProof(zkProofBundle)

@@ -7,8 +7,10 @@ import (
 	"sort"
 )
 
-// MerkleProof contains a membership proof for a leaf at Index.
-type MerkleProof struct {
+// BinaryMerkleProof contains a membership proof for a leaf at Index in a
+// binary (non-sparse) Merkle tree.  Use SparseMerkleProof / VerifySparseMerkleProof
+// for the SMT-based revocation proofs used in ZK non-revocation proofs.
+type BinaryMerkleProof struct {
 	Index    uint32
 	Siblings [][32]byte
 }
@@ -28,15 +30,81 @@ func (rl *RevocationList) revocationSortedTags() [][32]byte {
 	return tags
 }
 
-// ComputeRevocationMerkleRoot computes the Merkle root for the revocation list.
-// The list is sorted lexicographically to ensure deterministic roots.
-func (rl *RevocationList) ComputeRevocationMerkleRoot() [32]byte {
-	root, _ := rl.MerkleRootWithSize()
+// snapshotRootAndSortedTags returns the SMT root and lexicographically sorted
+// revocation tags under a single read lock. Callers that need both values must
+// use this method to avoid a TOCTOU race between separate SparseMerkleRoot()
+// and revocationSortedTags() calls.
+func (rl *RevocationList) snapshotRootAndSortedTags() ([32]byte, [][32]byte) {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+
+	tags := make([][32]byte, 0, len(rl.creds))
+	for tag := range rl.creds {
+		tags = append(tags, tag)
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		return bytes.Compare(tags[i][:], tags[j][:]) < 0
+	})
+
+	root := smtRootFromTags(tags)
+	return root, tags
+}
+
+// SaltAndRoot returns the epoch salt and SMT root under a single read lock.
+// Callers that need both values must use this method to avoid a TOCTOU race
+// between separate EpochSalt() and SparseMerkleRoot() calls.
+func (rl *RevocationList) SaltAndRoot() (salt [32]byte, root [32]byte) {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+
+	salt = rl.epochSalt
+	tags := make([][32]byte, 0, len(rl.creds))
+	for tag := range rl.creds {
+		tags = append(tags, tag)
+	}
+	root = smtRootFromTags(tags)
+	return
+}
+
+// smtRootFromTags computes the SMT root for the given (unsorted) tag slice
+// without acquiring any lock. Must only be called while rl.mu is held.
+//
+// Panics if the top level contains more than one distinct root value, which
+// would indicate a bug in buildSparseMerkleLevels.  This invariant must always
+// hold for a well-formed SMT; silently returning the empty-tree default would
+// mask the underlying corruption and allow callers to issue proofs against a
+// stale root.
+func smtRootFromTags(tags [][32]byte) [32]byte {
+	levels, defaults := buildSparseMerkleLevels(tags)
+	top := levels[smtDepth]
+	if len(top) == 0 {
+		return defaults[smtDepth]
+	}
+	var root [32]byte
+	n := 0
+	for _, r := range top {
+		if n == 0 {
+			root = r
+		} else if root != r {
+			panic("smtRootFromTags: invariant violated — SMT top level contains multiple distinct roots; this is a bug in buildSparseMerkleLevels")
+		}
+		n++
+	}
 	return root
 }
 
-// MerkleRootWithSize computes the Merkle root and returns the list size.
-func (rl *RevocationList) MerkleRootWithSize() ([32]byte, uint32) {
+// ComputeBinaryRevocationMerkleRoot computes the binary (non-sparse) Merkle
+// root for the revocation list.  For ZK non-revocation proofs use
+// SparseMerkleRoot / SparseMerkleProof instead.
+// The list is sorted lexicographically to ensure deterministic roots.
+func (rl *RevocationList) ComputeBinaryRevocationMerkleRoot() [32]byte {
+	root, _ := rl.BinaryMerkleRootWithSize()
+	return root
+}
+
+// BinaryMerkleRootWithSize computes the binary Merkle root and returns the
+// list size.
+func (rl *RevocationList) BinaryMerkleRootWithSize() ([32]byte, uint32) {
 	tags := rl.revocationSortedTags()
 	if len(tags) == 0 {
 		return [32]byte{}, 0
@@ -45,8 +113,9 @@ func (rl *RevocationList) MerkleRootWithSize() ([32]byte, uint32) {
 	return levels[len(levels)-1][0], uint32(len(tags))
 }
 
-// MembershipProof generates a Merkle membership proof for the given tag.
-func (rl *RevocationList) MembershipProof(tag [32]byte) (*MerkleProof, error) {
+// BinaryMembershipProof generates a binary Merkle membership proof for the
+// given tag.
+func (rl *RevocationList) BinaryMembershipProof(tag [32]byte) (*BinaryMerkleProof, error) {
 	tags := rl.revocationSortedTags()
 	if len(tags) == 0 {
 		return nil, errors.New("revocation list is empty")
@@ -63,9 +132,10 @@ func (rl *RevocationList) MembershipProof(tag [32]byte) (*MerkleProof, error) {
 	return buildMembershipProof(levels, idx), nil
 }
 
-// NonMembershipProof generates proofs for neighboring leaves that certify tag is not revoked.
+// BinaryNonMembershipProof generates binary Merkle proofs for neighboring
+// leaves that certify tag is not revoked.
 // Returns left/right neighbor tags and their proofs (one may be nil for edge cases).
-func (rl *RevocationList) NonMembershipProof(tag [32]byte) ([32]byte, *MerkleProof, [32]byte, *MerkleProof, [32]byte, uint32, error) {
+func (rl *RevocationList) BinaryNonMembershipProof(tag [32]byte) ([32]byte, *BinaryMerkleProof, [32]byte, *BinaryMerkleProof, [32]byte, uint32, error) {
 	tags := rl.revocationSortedTags()
 	if len(tags) == 0 {
 		return [32]byte{}, nil, [32]byte{}, nil, [32]byte{}, 0, nil
@@ -84,8 +154,8 @@ func (rl *RevocationList) NonMembershipProof(tag [32]byte) ([32]byte, *MerklePro
 
 	var leftTag [32]byte
 	var rightTag [32]byte
-	var leftProof *MerkleProof
-	var rightProof *MerkleProof
+	var leftProof *BinaryMerkleProof
+	var rightProof *BinaryMerkleProof
 
 	if idx == 0 {
 		rightTag = tags[0]
@@ -106,8 +176,9 @@ func (rl *RevocationList) NonMembershipProof(tag [32]byte) ([32]byte, *MerklePro
 	return leftTag, leftProof, rightTag, rightProof, root, size, nil
 }
 
-// VerifyMembershipProof verifies that tag is included in the Merkle tree with given root/size.
-func VerifyMembershipProof(tag [32]byte, proof *MerkleProof, root [32]byte, size uint32) bool {
+// VerifyBinaryMembershipProof verifies that tag is included in the binary
+// Merkle tree with given root/size.
+func VerifyBinaryMembershipProof(tag [32]byte, proof *BinaryMerkleProof, root [32]byte, size uint32) bool {
 	if proof == nil {
 		return false
 	}
@@ -127,13 +198,14 @@ func VerifyMembershipProof(tag [32]byte, proof *MerkleProof, root [32]byte, size
 	return hash == root
 }
 
-// VerifyNonMembershipProof verifies that tag is not in the tree using neighbor proofs.
-func VerifyNonMembershipProof(
+// VerifyBinaryNonMembershipProof verifies that tag is not in the binary Merkle
+// tree using neighbor proofs.
+func VerifyBinaryNonMembershipProof(
 	tag [32]byte,
 	leftTag [32]byte,
-	leftProof *MerkleProof,
+	leftProof *BinaryMerkleProof,
 	rightTag [32]byte,
-	rightProof *MerkleProof,
+	rightProof *BinaryMerkleProof,
 	root [32]byte,
 	size uint32,
 ) bool {
@@ -145,12 +217,12 @@ func VerifyNonMembershipProof(
 	}
 
 	if leftProof != nil {
-		if !VerifyMembershipProof(leftTag, leftProof, root, size) {
+		if !VerifyBinaryMembershipProof(leftTag, leftProof, root, size) {
 			return false
 		}
 	}
 	if rightProof != nil {
-		if !VerifyMembershipProof(rightTag, rightProof, root, size) {
+		if !VerifyBinaryMembershipProof(rightTag, rightProof, root, size) {
 			return false
 		}
 	}
@@ -185,6 +257,15 @@ func VerifyNonMembershipProof(
 	return bytes.Compare(tag[:], rightTag[:]) < 0
 }
 
+// binaryMerkleEmptyNode is the domain-separated placeholder used to pad an
+// odd-length level in the binary Merkle tree.  Domain byte 0x02 is distinct
+// from the leaf prefix (0x00) and the internal-node prefix (0x01), so it
+// cannot collide with any real leaf or internal node hash.  Using this fixed
+// value — rather than duplicating the last real node — prevents the Bitcoin
+// Merkle leaf-duplication vulnerability where duplicating the last leaf makes
+// two different tree contents hash to the same root.
+var binaryMerkleEmptyNode = sha256.Sum256([]byte{0x02})
+
 func buildMerkleLevels(tags [][32]byte) [][][32]byte {
 	leaves := make([][32]byte, len(tags))
 	for i, tag := range tags {
@@ -198,7 +279,11 @@ func buildMerkleLevels(tags [][32]byte) [][][32]byte {
 		next := make([][32]byte, 0, (len(prev)+1)/2)
 		for i := 0; i < len(prev); i += 2 {
 			left := prev[i]
-			right := prev[i]
+			// When the level has an odd number of nodes, pair the last node with
+			// the domain-separated empty placeholder rather than duplicating it.
+			// Duplicating the last node (Bitcoin-style) allows two distinct leaf
+			// sets to produce the same root, breaking non-membership proofs.
+			right := binaryMerkleEmptyNode
 			if i+1 < len(prev) {
 				right = prev[i+1]
 			}
@@ -209,8 +294,8 @@ func buildMerkleLevels(tags [][32]byte) [][][32]byte {
 	return levels
 }
 
-func buildMembershipProof(levels [][][32]byte, index int) *MerkleProof {
-	proof := &MerkleProof{
+func buildMembershipProof(levels [][][32]byte, index int) *BinaryMerkleProof {
+	proof := &BinaryMerkleProof{
 		Index:    uint32(index),
 		Siblings: make([][32]byte, 0, len(levels)-1),
 	}
@@ -223,7 +308,9 @@ func buildMembershipProof(levels [][][32]byte, index int) *MerkleProof {
 			if idx+1 < len(nodes) {
 				sibling = nodes[idx+1]
 			} else {
-				sibling = nodes[idx]
+				// Last node on an odd-length level: pair with the same empty
+				// placeholder used in buildMerkleLevels so the proof verifies correctly.
+				sibling = binaryMerkleEmptyNode
 			}
 		} else {
 			sibling = nodes[idx-1]

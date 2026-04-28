@@ -2,6 +2,7 @@ package classical
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 
@@ -20,34 +21,77 @@ type G2 = bls12381.G2
 // GT represents an element in the GT group (pairing target)
 type GT = bls12381.Gt
 
-// GenerateRandomScalar generates a uniformly random scalar in the BLS12-381 scalar
-// field. Uses 64 random bytes (512 bits) before reducing mod r so that the
-// statistical bias is at most 2^{-253} (BLS12-381 r ≈ 2^{254.84}).
-// Using only 32 bytes gives a ~12% over-representation of low values; 64 bytes
-// makes the bias negligible.
+// GenerateRandomScalar generates a uniformly random non-zero scalar in the
+// BLS12-381 scalar field. Uses 64 random bytes (512 bits) before reducing
+// mod r so that the statistical bias is at most 2^{-253} (BLS12-381 r ≈
+// 2^{254.84}). Using only 32 bytes gives a ~12% over-representation of low
+// values; 64 bytes makes the bias negligible.
+//
+// The zero scalar is explicitly excluded: a caller that receives k=0 would
+// produce K = 0·G₁ = identity, making every pseudonym the identity point and
+// every credential trivially forgeable by anyone who guesses k=0.  The
+// probability of rejection is 2^{-254}, so at most one retry is expected in
+// the lifetime of the universe.
 func GenerateRandomScalar() (*Scalar, error) {
 	s := &Scalar{}
 	var buf [64]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return nil, err
+	for {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return nil, err
+		}
+		s.SetBytes(buf[:])
+		if s.IsZero() == 0 {
+			return s, nil
+		}
+		// Astronomically unlikely; retry to maintain the non-zero invariant.
 	}
-	s.SetBytes(buf[:])
-	return s, nil
 }
 
 // ScalarFromBytes parses a 32-byte big-endian scalar.
 //
 // circl's SetBytes reduces the input modulo the BLS12-381 scalar field order r.
-// Callers that need strict canonical inputs (value must be < r) should validate
-// via MarshalBinary round-trip after calling this function.  In TSIG, all
-// 32-byte scalars are produced by GenerateRandomScalar (uniform < r) or by
-// ScalarToBytes, so silent reduction is safe.
+// This function accepts inputs ≥ r and silently reduces them.  Use
+// ScalarFromBytesStrict for deserialization at external trust boundaries where
+// non-canonical encodings must be rejected.  In TSIG, internal scalars are
+// always produced by GenerateRandomScalar (uniform < r) or ScalarToBytes, so
+// silent reduction is safe for internal use.
 func ScalarFromBytes(b []byte) (*Scalar, error) {
 	if len(b) != 32 {
 		return nil, errors.New("scalar must be 32 bytes")
 	}
 	s := &Scalar{}
 	s.SetBytes(b)
+	return s, nil
+}
+
+// ScalarFromBytesStrict parses a 32-byte big-endian scalar and rejects inputs
+// that are not in canonical form (i.e. whose value is ≥ the BLS12-381 scalar
+// field order r).
+//
+// Rejection is implemented via a MarshalBinary round-trip: after SetBytes
+// reduces the input mod r, we re-serialise the result and compare it to the
+// original bytes.  If they differ, the input was non-canonical.
+//
+// Use this function at external trust boundaries (network deserialization,
+// proof verification inputs) to prevent two distinct byte strings from being
+// accepted as the same scalar, which could allow forgery or proof replay.
+func ScalarFromBytesStrict(b []byte) (*Scalar, error) {
+	if len(b) != 32 {
+		return nil, errors.New("scalar must be 32 bytes")
+	}
+	s := &Scalar{}
+	s.SetBytes(b)
+	canonical, err := s.MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("ScalarFromBytesStrict: MarshalBinary: %w", err)
+	}
+	if len(canonical) != 32 {
+		return nil, fmt.Errorf("ScalarFromBytesStrict: unexpected serialized length %d", len(canonical))
+	}
+	// Constant-time comparison to prevent timing leaks on the canonicality check.
+	if subtle.ConstantTimeCompare(b, canonical) != 1 {
+		return nil, errors.New("ScalarFromBytesStrict: non-canonical scalar encoding (value >= r)")
+	}
 	return s, nil
 }
 
@@ -102,7 +146,22 @@ func G1ToBytes(g *G1) ([]byte, error) {
 	return g.BytesCompressed(), nil
 }
 
-// G2FromBytes deserializes a G2 point from bytes (compressed or uncompressed)
+// G2FromBytes deserializes a G2 point from bytes (compressed or uncompressed).
+//
+// # Subgroup / cofactor safety
+//
+// BLS12-381 G2 has a large cofactor h ≈ 2^124.  A point decoded from untrusted
+// bytes could lie in a small subgroup of order dividing h rather than in the
+// prime-order G2 subgroup used by the PS signature scheme.  A small-subgroup G2
+// point supplied as the issuer's X or Y public-key component would allow an
+// attacker to produce a σ₂ that satisfies the pairing equation e(σ₁, X·m·Y) =
+// e(σ₂, G2) without knowing the issuer secret — completely breaking PS.
+//
+// cloudflare/circl's G2.SetBytes (ZCash compressed encoding) performs the
+// prime-order subgroup check via IsOnG2 (which calls subgroupCheck internally,
+// doing a scalar multiplication by the curve order r).  This is confirmed in
+// circl's source: ecc/bls12381/g2.go:SetBytes → IsOnG2.  Do not switch to an
+// uncompressed / raw encoding path without re-verifying this property.
 func G2FromBytes(b []byte) (*G2, error) {
 	g := &G2{}
 	if err := g.SetBytes(b); err != nil {

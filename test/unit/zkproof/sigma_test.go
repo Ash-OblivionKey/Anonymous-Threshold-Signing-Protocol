@@ -416,3 +416,91 @@ func TestGenerateChallengeWithKeyCommitment_SessionIDLengthPrefix(t *testing.T) 
 		t.Error("session IDs that are prefixes of each other must produce different challenges")
 	}
 }
+
+func makeScalar(t *testing.T, label string) *classical.Scalar {
+	t.Helper()
+	s, err := classical.HashToScalar([]byte(label), []byte(common.DST_TSIG_HASH))
+	if err != nil {
+		t.Fatalf("makeScalar(%q): %v", label, err)
+	}
+	return s
+}
+
+func makeGTCommitment(t *testing.T, label string) *classical.GT {
+	t.Helper()
+	p := makeG1(t, "gt-"+label+"-g1")
+	qSeed := makeScalar(t, "gt-"+label+"-q")
+	q := classical.G2ScalarMult(qSeed, classical.G2Generator())
+	return classical.Pairing(p, q)
+}
+
+func TestGenerateJointChallenge_DeterminismAndSensitivity(t *testing.T) {
+	issuerKP, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+
+	pid := makeG1(t, "joint-pid")
+	commitPid := makeG1(t, "joint-commit-pid")
+	commitGT := makeGTCommitment(t, "joint-commit-gt")
+	sig1 := makeG1(t, "joint-sig1")
+	sig2 := makeG1(t, "joint-sig2")
+	m2 := makeScalar(t, "joint-m2")
+	expiry := int64(1735689600)
+	attrs := []byte("authorized|group=alpha")
+	hSid := makeG1(t, "joint-hsid")
+	sid := []byte("session-joint-01")
+	dst := []byte(common.DST_CHALLENGE_DERIV)
+
+	c1, err := zkproof.GenerateJointChallenge(pid, commitPid, commitGT, issuerKP.Public(), sig1, sig2, m2, expiry, attrs, hSid, sid, dst)
+	if err != nil {
+		t.Fatalf("GenerateJointChallenge(1): %v", err)
+	}
+	c2, err := zkproof.GenerateJointChallenge(pid, commitPid, commitGT, issuerKP.Public(), sig1, sig2, m2, expiry, attrs, hSid, sid, dst)
+	if err != nil {
+		t.Fatalf("GenerateJointChallenge(2): %v", err)
+	}
+	if mustScalarBytes(t, c1) != mustScalarBytes(t, c2) {
+		t.Fatal("GenerateJointChallenge is not deterministic")
+	}
+
+	changedAttrs := []byte("authorized|group=beta")
+	c3, err := zkproof.GenerateJointChallenge(pid, commitPid, commitGT, issuerKP.Public(), sig1, sig2, m2, expiry, changedAttrs, hSid, sid, dst)
+	if err != nil {
+		t.Fatalf("GenerateJointChallenge(attrs): %v", err)
+	}
+	if mustScalarBytes(t, c1) == mustScalarBytes(t, c3) {
+		t.Fatal("changing attrs should change joint challenge")
+	}
+
+	c4, err := zkproof.GenerateJointChallenge(pid, commitPid, commitGT, issuerKP.Public(), sig1, sig2, m2, expiry, attrs, hSid, []byte("session-joint-02"), dst)
+	if err != nil {
+		t.Fatalf("GenerateJointChallenge(session): %v", err)
+	}
+	if mustScalarBytes(t, c1) == mustScalarBytes(t, c4) {
+		t.Fatal("changing session should change joint challenge")
+	}
+}
+
+func TestGenerateJointChallenge_NilInputs(t *testing.T) {
+	issuerKP, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+	pid := makeG1(t, "joint-nil-pid")
+	commitPid := makeG1(t, "joint-nil-commit-pid")
+	commitGT := makeGTCommitment(t, "joint-nil-gt")
+	sig1 := makeG1(t, "joint-nil-sig1")
+	sig2 := makeG1(t, "joint-nil-sig2")
+	m2 := makeScalar(t, "joint-nil-m2")
+	hSid := makeG1(t, "joint-nil-hsid")
+
+	_, err = zkproof.GenerateJointChallenge(nil, commitPid, commitGT, issuerKP.Public(), sig1, sig2, m2, 1, []byte("a"), hSid, []byte("sid"), []byte(common.DST_CHALLENGE_DERIV))
+	if err == nil {
+		t.Fatal("expected nil pid to fail")
+	}
+	_, err = zkproof.GenerateJointChallenge(pid, commitPid, nil, issuerKP.Public(), sig1, sig2, m2, 1, []byte("a"), hSid, []byte("sid"), []byte(common.DST_CHALLENGE_DERIV))
+	if err == nil {
+		t.Fatal("expected nil GT commitment to fail")
+	}
+}

@@ -1,12 +1,12 @@
 package unit_test
 
 import (
+	"crypto/rand"
 	"testing"
 	"time"
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol/coordinator"
 )
@@ -53,7 +53,7 @@ func TestVerifyAdmissionRequest(t *testing.T) {
 
 // TestVerifyAdmissionRequestValidProofBundle exercises the full admission path with honestly generated proofs.
 func TestVerifyAdmissionRequestValidProofBundle(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
@@ -64,52 +64,45 @@ func TestVerifyAdmissionRequestValidProofBundle(t *testing.T) {
 		t.Fatalf("Failed to create session: %v", err)
 	}
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user1"), []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
+	var secretKey [32]byte
+	if _, err := rand.Read(secretKey[:]); err != nil {
+		t.Fatalf("secret key generation failed: %v", err)
+	}
+	reqIssue, err := credential.IssueCredentialRequest(secretKey, []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
 	if err != nil {
-		t.Fatalf("IssueCredential: %v", err)
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKeyPair, reqIssue)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(secretKey, sig, issuerKeyPair.Public(), reqIssue.Attributes, reqIssue.ExpiryTime)
+	if err != nil {
+		t.Fatalf("IssueCredentialFinalize: %v", err)
 	}
 
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+	zk, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
-		t.Fatalf("DerivePseudonym: %v", err)
+		t.Fatalf("GenerateAdmissionBundle: %v", err)
 	}
 
-	pidSlice, err := classical.G1ToBytes(derivData.Pseudonym)
+	pidSlice, err := classical.G1ToBytes(pid)
 	if err != nil {
 		t.Fatalf("G1ToBytes: %v", err)
 	}
 	var pidBytes [48]byte
 	copy(pidBytes[:], pidSlice[:48])
 
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("GenerateCredProof: %v", err)
-	}
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("GenerateDerivProof: %v", err)
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("GenerateUniqueProof: %v", err)
-	}
-
-	zk := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-	}
-
 	req := &coordinator.AdmissionRequest{
 		SessionID:      sessionID,
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		Attributes:     cred.Attributes,
 		ExpiryTime:     cred.ExpiryTime,
 		ZKProof:        zk,
 	}
 
-	resp, err := coordinator.VerifyAdmissionRequest(req, session, issuerKeyPair)
+	resp, err := coordinator.VerifyAdmissionRequest(req, session, issuerKeyPair.Public())
 	if err != nil {
 		t.Fatalf("VerifyAdmissionRequest: %v", err)
 	}

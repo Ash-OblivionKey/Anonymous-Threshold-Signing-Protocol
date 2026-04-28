@@ -2,6 +2,7 @@ package zkproof_test
 
 import (
 	"testing"
+	"time"
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
@@ -9,19 +10,42 @@ import (
 	"tsig/internal/identity/zkproof"
 )
 
+func issuePathBCredentialForZKTests(t *testing.T) (*credential.Credential, *classical.PSKeyPair2Public) {
+	t.Helper()
+	issuerKP2, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+	secret, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+	attrs := []byte("authorized")
+	expiry := time.Now().Add(365 * 24 * time.Hour).Unix()
+	req, err := credential.IssueCredentialRequest(sk, attrs, expiry, 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		t.Fatalf("IssueCredentialFinalize: %v", err)
+	}
+	return cred, issuerKP2.Public()
+}
+
 // TestGenerateCredProof tests π_cred proof generation
 func TestGenerateCredProof(t *testing.T) {
-	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
-	// Issue a credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0, 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
-	}
+	cred, _ := issuePathBCredentialForZKTests(t)
 
 	// Derive pseudonym
 	var secretKey [32]byte
@@ -52,32 +76,22 @@ func TestGenerateCredProof(t *testing.T) {
 		t.Error("Proof missing CommitmentGT")
 	}
 
-	if proof.Response1 == nil {
-		t.Error("Proof missing Response1")
+	if proof.Response == nil {
+		t.Error("Proof missing Response")
 	}
 
 	if proof.RandomizedSig == nil {
 		t.Error("Proof missing randomized signature")
 	}
 
-	if proof.KeyCommitment == nil {
-		t.Error("Proof missing KeyCommitment")
+	if proof.CommitmentPid != nil {
+		t.Error("Credential proof should not carry CommitmentPid")
 	}
 }
 
 // TestVerifyCredProof tests π_cred proof verification
 func TestVerifyCredProof(t *testing.T) {
-	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
-	// Issue a credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("test_user_id"), []byte("test_attributes"), 0, 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
-	}
+	cred, issuerPK2 := issuePathBCredentialForZKTests(t)
 
 	// Derive pseudonym
 	var secretKey [32]byte
@@ -101,7 +115,7 @@ func TestVerifyCredProof(t *testing.T) {
 	}
 
 	// Verify proof
-	valid, err := zkproof.VerifyCredProof(proof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+	valid, err := zkproof.VerifyCredProofPathB(proof, pidG1, issuerPK2, sessionID, cred.Attributes, cred.ExpiryTime)
 	if err != nil {
 		t.Fatalf("Failed to verify credential proof: %v", err)
 	}
@@ -113,14 +127,7 @@ func TestVerifyCredProof(t *testing.T) {
 
 // TestVerifyCredProofRejectsIdentitySigma1 ensures Schnorr-in-GT cannot be trivialized with sigma1'=0.
 func TestVerifyCredProofRejectsIdentitySigma1(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		t.Fatalf("issuer key: %v", err)
-	}
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 0, 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("issue: %v", err)
-	}
+	cred, issuerPK2 := issuePathBCredentialForZKTests(t)
 	var secretKey [32]byte
 	copy(secretKey[:], cred.SecretKey[:])
 	sessionID := []byte("sess")
@@ -134,7 +141,7 @@ func TestVerifyCredProofRejectsIdentitySigma1(t *testing.T) {
 	}
 	proof.RandomizedSig.Sigma1 = &classical.G1{} // identity
 
-	valid, err := zkproof.VerifyCredProof(proof, derivData.Pseudonym, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+	valid, err := zkproof.VerifyCredProofPathB(proof, derivData.Pseudonym, issuerPK2, sessionID, cred.Attributes, cred.ExpiryTime)
 	if err == nil && valid {
 		t.Fatal("expected rejection when sigma1' is identity")
 	}
@@ -142,14 +149,7 @@ func TestVerifyCredProofRejectsIdentitySigma1(t *testing.T) {
 
 // TestVerifyCredProofRejectsContextMismatch ensures embedded expiry/attrs match verifier inputs.
 func TestVerifyCredProofRejectsContextMismatch(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		t.Fatalf("issuer key: %v", err)
-	}
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("u"), []byte("attrs"), 42, 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("issue: %v", err)
-	}
+	cred, issuerPK2 := issuePathBCredentialForZKTests(t)
 	var secretKey [32]byte
 	copy(secretKey[:], cred.SecretKey[:])
 	sessionID := []byte("sess")
@@ -162,7 +162,7 @@ func TestVerifyCredProofRejectsContextMismatch(t *testing.T) {
 		t.Fatalf("gen proof: %v", err)
 	}
 
-	valid, err := zkproof.VerifyCredProof(proof, derivData.Pseudonym, issuerKeyPair, sessionID, cred.Attributes, int64(999))
+	valid, err := zkproof.VerifyCredProofPathB(proof, derivData.Pseudonym, issuerPK2, sessionID, cred.Attributes, int64(999))
 	if err == nil && valid {
 		t.Fatal("expected rejection when expiry does not match proof")
 	}

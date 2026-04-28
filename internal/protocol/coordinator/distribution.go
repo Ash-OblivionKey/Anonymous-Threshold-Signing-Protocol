@@ -50,11 +50,13 @@ func DistributeResult(result *messages.ResultDistribution, session *Session) (*D
 			participantCount, session.MinParticipants)
 	}
 
-	// Result.ParticipantCount is the threshold coalition size (t) used for signing,
-	// not necessarily equal to admitted headcount when MaxParticipants > MinParticipants.
-	if result.ParticipantCount != session.MinParticipants {
-		return nil, fmt.Errorf("participant count mismatch: result has %d, session threshold is %d",
-			result.ParticipantCount, session.MinParticipants)
+	// SigningThreshold is the size of the coalition that produced the signature (t).
+	// It must equal session.MinParticipants regardless of how many participants were
+	// admitted in total (ParticipantCount may be > MinParticipants when admission
+	// allows more participants than the minimum required for signing).
+	if result.SigningThreshold != session.MinParticipants {
+		return nil, fmt.Errorf("signing threshold mismatch: result has %d, session threshold is %d",
+			result.SigningThreshold, session.MinParticipants)
 	}
 
 	// Verify result authenticity
@@ -129,10 +131,9 @@ func DistributeResult(result *messages.ResultDistribution, session *Session) (*D
 	return distResult, nil
 }
 
-// verifySessionIDMatch verifies that two session IDs match using a constant-time
-// comparison to prevent timing side-channels.
+// verifySessionIDMatch verifies that two session IDs match using sessionIDEqual.
 func verifySessionIDMatch(resultSessionID, sessionSessionID []byte) error {
-	if subtle.ConstantTimeCompare(resultSessionID, sessionSessionID) != 1 {
+	if !sessionIDEqual(resultSessionID, sessionSessionID) {
 		return errors.New("session ID mismatch")
 	}
 	return nil
@@ -179,7 +180,11 @@ func distributeToParticipant(result *messages.ResultDistribution, record *Distri
 	return nil
 }
 
-// pushResultToParticipant sends result to participant via callback URL
+// pushResultToParticipant sends result to participant via callback URL.
+// TLS configuration is picked up from the TSIG_TLS_* environment variables so
+// the outgoing connection uses the same trust roots as the coordinator's server.
+// In environments without those variables set the transport falls back to plain
+// HTTP (research / lab mode only).
 func pushResultToParticipant(result *messages.ResultDistribution, callbackURL string) error {
 	if callbackURL == "" {
 		return errors.New("callback URL is empty")
@@ -199,8 +204,20 @@ func pushResultToParticipant(result *messages.ResultDistribution, callbackURL st
 		Timestamp: time.Now().UnixNano(),
 	}
 
-	// Send via transport layer
+	// Build a transport that inherits TLS settings from the environment
+	// (TSIG_TLS_CA_FILE, TSIG_TLS_INSECURE_SKIP_VERIFY) so that the outgoing
+	// connection trusts the same roots as the coordinator's listener.
+	// Only apply the TLS config when at least one relevant env var is set;
+	// without them the transport falls back to plain HTTP (research / lab mode)
+	// so that http:// callback URLs in tests continue to work.
 	t := transport.NewTransport()
+	caFile, insecureSkipVerify := transport.ClientTLSOptionsFromEnv()
+	if caFile != "" || insecureSkipVerify {
+		if err := t.ConfigureClientTLS(caFile, insecureSkipVerify); err != nil {
+			return fmt.Errorf("failed to configure TLS for result push: %w", err)
+		}
+	}
+
 	_, err = t.SendMessage(callbackURL, msg)
 	if err != nil {
 		return fmt.Errorf("failed to send result to callback URL: %w", err)

@@ -138,9 +138,9 @@ func (t *Transport) StartServer(port int) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/message", t.handleMessage)
 	mux.HandleFunc("/health", t.handleHealth)
-	t.mu.RLock()
+	// Read extra routes while holding Lock — do not call RLock here (would deadlock:
+	// the mutex is already locked for writing).
 	extras := t.httpExtra
-	t.mu.RUnlock()
 	for _, e := range extras {
 		mux.HandleFunc(e.pattern, e.handler)
 	}
@@ -309,8 +309,10 @@ func (t *Transport) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read request body with size limit to prevent resource exhaustion
-	limitedReader := io.LimitReader(r.Body, MaxRequestSize)
+	// Read request body with size limit to prevent resource exhaustion.
+	// Read one byte beyond the limit so we can distinguish "exactly at limit"
+	// from "over limit" without accepting an oversized body.
+	limitedReader := io.LimitReader(r.Body, MaxRequestSize+1)
 	data, err := io.ReadAll(limitedReader)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to read request: %v", err), http.StatusBadRequest)
@@ -318,7 +320,7 @@ func (t *Transport) handleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if request body was truncated (indicates request too large)
-	if len(data) >= MaxRequestSize {
+	if len(data) > MaxRequestSize {
 		http.Error(w, fmt.Sprintf("Request body too large: maximum %d bytes allowed", MaxRequestSize), http.StatusRequestEntityTooLarge)
 		return
 	}

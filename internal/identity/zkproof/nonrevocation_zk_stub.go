@@ -10,11 +10,11 @@ import (
 )
 
 // proveNonRevocationClassical is a stub that returns an error when ZK-SNARK support is disabled.
-func proveNonRevocationClassical(keyCommitment []byte, salt [32]byte, root [32]byte, siblings [][32]byte) ([]byte, error) {
+func proveNonRevocationClassical(secretKey []byte, salt [32]byte, root [32]byte, siblings [][32]byte) ([]byte, error) {
 	return nil, errors.New("ZK-SNARK support not compiled in: rebuild without -tags no_zk_snark to enable non-revocation proofs")
 }
 
 // verifyNonRevocationClassical is a stub that returns an error when ZK-SNARK support is disabled.
-func verifyNonRevocationClassical(proofBytes []byte, keyCommitment []byte, salt [32]byte, root [32]byte) (bool, error) {
+func verifyNonRevocationClassical(proofBytes []byte, secretKey []byte, salt [32]byte, root [32]byte) (bool, error) {
 	return false, errors.New("ZK-SNARK support not compiled in: rebuild without -tags no_zk_snark to enable non-revocation proof verification")
 }

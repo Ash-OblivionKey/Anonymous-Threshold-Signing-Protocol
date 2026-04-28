@@ -650,6 +650,8 @@ func DeserializeFROSTRound1Start(data []byte) (*FROSTRound1Start, error) {
 }
 
 // SerializeFROSTCommitment serializes a FROSTCommitment to JSON.
+// If PseudonymBytes is set, it is included as "pseudonym_bytes" for coordinator-side
+// authentication. It is NOT propagated in FROSTCommitmentList broadcasts.
 func SerializeFROSTCommitment(c *FROSTCommitment) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("FROST commitment cannot be nil")
@@ -659,6 +661,9 @@ func SerializeFROSTCommitment(c *FROSTCommitment) ([]byte, error) {
 		"index":      c.Index,
 		"hiding":     base64.StdEncoding.EncodeToString(c.Hiding),
 		"binding":    base64.StdEncoding.EncodeToString(c.Binding),
+	}
+	if len(c.PseudonymBytes) > 0 {
+		data["pseudonym_bytes"] = base64.StdEncoding.EncodeToString(c.PseudonymBytes)
 	}
 	return json.Marshal(data)
 }
@@ -696,6 +701,13 @@ func DeserializeFROSTCommitment(data []byte) (*FROSTCommitment, error) {
 			return nil, err
 		}
 		out.Binding = b
+	}
+	if v, ok := raw["pseudonym_bytes"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "pseudonym_bytes")
+		if err != nil {
+			return nil, err
+		}
+		out.PseudonymBytes = b
 	}
 	return out, nil
 }
@@ -780,6 +792,8 @@ func DeserializeFROSTCommitmentList(data []byte) (*FROSTCommitmentList, error) {
 }
 
 // SerializeFROSTPartialSig serializes a FROSTPartialSig to JSON.
+// If PseudonymBytes is set, it is included as "pseudonym_bytes" for coordinator-side
+// authentication.
 func SerializeFROSTPartialSig(s *FROSTPartialSig) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("FROST partial signature cannot be nil")
@@ -788,6 +802,9 @@ func SerializeFROSTPartialSig(s *FROSTPartialSig) ([]byte, error) {
 		"session_id": base64.StdEncoding.EncodeToString(s.SessionID),
 		"index":      s.Index,
 		"z_i":        base64.StdEncoding.EncodeToString(s.ZI),
+	}
+	if len(s.PseudonymBytes) > 0 {
+		data["pseudonym_bytes"] = base64.StdEncoding.EncodeToString(s.PseudonymBytes)
 	}
 	return json.Marshal(data)
 }
@@ -818,6 +835,13 @@ func DeserializeFROSTPartialSig(data []byte) (*FROSTPartialSig, error) {
 			return nil, err
 		}
 		out.ZI = b
+	}
+	if v, ok := raw["pseudonym_bytes"]; ok {
+		b, err := deserializeVariableByteArrayFromJSON(v, "pseudonym_bytes")
+		if err != nil {
+			return nil, err
+		}
+		out.PseudonymBytes = b
 	}
 	return out, nil
 }
@@ -857,45 +881,22 @@ func jsonUint16(v interface{}, out *uint16) error {
 func deserializeProof(data map[string]interface{}) (*zkproof.Proof, error) {
 	proof := &zkproof.Proof{}
 
-	if commitment1Val, ok := data["commitment1"]; ok {
-		bytes, err := deserializeVariableByteArrayFromJSON(commitment1Val, "commitment1")
+	commitmentVal, ok := data["commitment_pid"]
+	if !ok {
+		commitmentVal = data["commitment1"] // legacy fallback
+	}
+	if commitmentVal != nil {
+		bytes, err := deserializeVariableByteArrayFromJSON(commitmentVal, "commitment_pid")
 		if err != nil {
 			return nil, err
 		}
 		if len(bytes) > 0 {
 			commitment, err := classical.G1FromBytes(bytes)
 			if err != nil {
-				return nil, fmt.Errorf("failed to deserialize commitment1: %w", err)
+				return nil, fmt.Errorf("failed to deserialize commitment_pid: %w", err)
 			}
-			proof.Commitment1 = commitment
-		}
-	}
-
-	if commitmentKeyVal, ok := data["commitment_key"]; ok {
-		bytes, err := deserializeVariableByteArrayFromJSON(commitmentKeyVal, "commitment_key")
-		if err != nil {
-			return nil, err
-		}
-		if len(bytes) > 0 {
-			commitmentKey, err := classical.G1FromBytes(bytes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to deserialize commitment_key: %w", err)
-			}
-			proof.CommitmentKey = commitmentKey
-		}
-	}
-
-	if keyCommitmentVal, ok := data["key_commitment"]; ok {
-		bytes, err := deserializeVariableByteArrayFromJSON(keyCommitmentVal, "key_commitment")
-		if err != nil {
-			return nil, err
-		}
-		if len(bytes) > 0 {
-			keyCommitment, err := classical.G1FromBytes(bytes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to deserialize key_commitment: %w", err)
-			}
-			proof.KeyCommitment = keyCommitment
+			proof.CommitmentPid = commitment
+			proof.Commitment1 = commitment // legacy alias
 		}
 	}
 
@@ -913,27 +914,25 @@ func deserializeProof(data map[string]interface{}) (*zkproof.Proof, error) {
 		}
 	}
 
-	if response1Val, ok := data["response1"]; ok {
-		bytes, err := deserializeVariableByteArrayFromJSON(response1Val, "response1")
+	responseVal, ok := data["response"]
+	if !ok {
+		responseVal = data["response1"] // legacy fallback
+	}
+	if responseVal != nil {
+		bytes, err := deserializeVariableByteArrayFromJSON(responseVal, "response")
 		if err != nil {
 			return nil, err
 		}
 		if len(bytes) >= 32 {
-			response, err := classical.ScalarFromBytes(bytes[:32])
+			// Use strict deserialization: proof response scalars from the network
+			// must be in canonical form (< r) to prevent non-canonical encoding
+			// attacks where two distinct byte strings represent the same scalar.
+			response, err := classical.ScalarFromBytesStrict(bytes[:32])
 			if err != nil {
-				return nil, fmt.Errorf("failed to deserialize response1: %w", err)
+				return nil, fmt.Errorf("failed to deserialize response: %w", err)
 			}
-			proof.Response1 = response
-		}
-	}
-
-	if msgHashVal, ok := data["message_hash"]; ok {
-		bytes, err := deserializeVariableByteArrayFromJSON(msgHashVal, "message_hash")
-		if err != nil {
-			return nil, err
-		}
-		if len(bytes) == 32 {
-			copy(proof.MessageHash[:], bytes)
+			proof.Response = response
+			proof.Response1 = response // legacy alias
 		}
 	}
 
@@ -1040,8 +1039,8 @@ func serializeNonRevProof(proof *zkproof.NonRevProof) map[string]interface{} {
 	return data
 }
 
-func deserializeMerkleProof(data map[string]interface{}) (*credential.MerkleProof, error) {
-	proof := &credential.MerkleProof{}
+func deserializeMerkleProof(data map[string]interface{}) (*credential.BinaryMerkleProof, error) {
+	proof := &credential.BinaryMerkleProof{}
 	if indexVal, ok := data["index"].(float64); ok {
 		proof.Index = uint32(indexVal)
 	}
@@ -1059,7 +1058,7 @@ func deserializeMerkleProof(data map[string]interface{}) (*credential.MerkleProo
 	return proof, nil
 }
 
-func serializeMerkleProof(proof *credential.MerkleProof) map[string]interface{} {
+func serializeMerkleProof(proof *credential.BinaryMerkleProof) map[string]interface{} {
 	if proof == nil {
 		return nil
 	}
@@ -1077,24 +1076,14 @@ func serializeMerkleProof(proof *credential.MerkleProof) map[string]interface{} 
 func serializeProof(proof *zkproof.Proof) map[string]interface{} {
 	data := make(map[string]interface{})
 
-	if proof.Commitment1 != nil {
-		commitmentBytes, err := classical.G1ToBytes(proof.Commitment1)
-		if err == nil {
-			data["commitment1"] = base64.StdEncoding.EncodeToString(commitmentBytes)
-		}
+	commitment := proof.CommitmentPid
+	if commitment == nil {
+		commitment = proof.Commitment1 // legacy fallback
 	}
-
-	if proof.CommitmentKey != nil {
-		commitmentKeyBytes, err := classical.G1ToBytes(proof.CommitmentKey)
+	if commitment != nil {
+		commitmentBytes, err := classical.G1ToBytes(commitment)
 		if err == nil {
-			data["commitment_key"] = base64.StdEncoding.EncodeToString(commitmentKeyBytes)
-		}
-	}
-
-	if proof.KeyCommitment != nil {
-		keyCommitmentBytes, err := classical.G1ToBytes(proof.KeyCommitment)
-		if err == nil {
-			data["key_commitment"] = base64.StdEncoding.EncodeToString(keyCommitmentBytes)
+			data["commitment_pid"] = base64.StdEncoding.EncodeToString(commitmentBytes)
 		}
 	}
 
@@ -1105,15 +1094,15 @@ func serializeProof(proof *zkproof.Proof) map[string]interface{} {
 		}
 	}
 
-	if proof.Response1 != nil {
-		responseBytes, err := classical.ScalarToBytes(proof.Response1)
-		if err == nil {
-			data["response1"] = base64.StdEncoding.EncodeToString(responseBytes[:])
-		}
+	response := proof.Response
+	if response == nil {
+		response = proof.Response1 // legacy fallback
 	}
-
-	if proof.MessageHash != [32]byte{} {
-		data["message_hash"] = base64.StdEncoding.EncodeToString(proof.MessageHash[:])
+	if response != nil {
+		responseBytes, err := classical.ScalarToBytes(response)
+		if err == nil {
+			data["response"] = base64.StdEncoding.EncodeToString(responseBytes[:])
+		}
 	}
 
 	if proof.RandomizedSig != nil {

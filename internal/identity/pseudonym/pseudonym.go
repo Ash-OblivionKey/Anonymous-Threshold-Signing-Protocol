@@ -6,7 +6,6 @@ package pseudonym
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/cloudflare/circl/ecc/bls12381"
 
@@ -18,24 +17,19 @@ import (
 // TYPE DEFINITIONS
 // ============================================================================
 
-// Pseudonym represents a session-specific pseudonym (classical)
-// pid_{i,sid} is a point on BLS12-381 G1 curve (48 bytes compressed)
+// Pseudonym represents a session-specific pseudonym (classical).
+// pid_{i,sid} is a point on BLS12-381 G1 curve (48 bytes compressed).
+//
+// Replay prevention is implemented at the protocol layer: the coordinator
+// rejects duplicate pseudonyms within a session. This struct carries no
+// timestamp or nonce because no such field can be authenticated — it would
+// not appear in any ZK proof and could be freely forged or replayed.
 type Pseudonym struct {
 	// Value is the compressed G1 point (48 bytes)
 	Value [48]byte
 
 	// SessionID is the session identifier (variable length, 1-256 bytes)
 	SessionID []byte
-
-	// Timestamp is the Unix nanosecond timestamp recorded at derivation time.
-	//
-	// WARNING: Timestamp is NOT bound in any zero-knowledge proof (π_deriv,
-	// π_unique, π_cred). It is local metadata only — it is not authenticated
-	// and must NOT be used for freshness/replay-prevention decisions.
-	// An adversary can trivially forge or reuse a pseudonym with any Timestamp.
-	// Replay prevention must be implemented at the session or protocol layer
-	// (e.g. coordinator-side duplicate-pseudonym detection per session).
-	Timestamp int64
 }
 
 // DerivationData contains intermediate values from pseudonym derivation
@@ -88,29 +82,17 @@ func DerivePseudonym(secretKey [32]byte, sessionID []byte) (*Pseudonym, *Derivat
 		return nil, nil, err
 	}
 
-	// Store compressed format (48 bytes)
-	// circl's G1.Bytes() returns compressed format (48 bytes) by default
-	// The 96-byte case is a defensive check for unexpected formats
-	// If uncompressed format is returned (shouldn't happen with circl), we use first 48 bytes
-	// as a workaround - validation will handle this via fallback checks
-	var pidValue [48]byte
-	if len(pidBytes) == 48 {
-		// Compressed format - use directly (expected case)
-		copy(pidValue[:], pidBytes)
-	} else if len(pidBytes) == 96 {
-		// Uncompressed format - defensive case (shouldn't occur with circl's G1.Bytes())
-		// Use first 48 bytes as workaround - validation will use fallback checks
-		// Note: circl's G1.Bytes() always returns compressed (48 bytes), so this path is defensive only
-		copy(pidValue[:], pidBytes[:48])
-	} else {
-		return nil, nil, errors.New("pseudonym serialization produced unexpected length")
+	// circl G1 compressed serialization must be exactly 48 bytes (ZCash form).
+	if len(pidBytes) != 48 {
+		return nil, nil, fmt.Errorf("pseudonym serialization: expected 48-byte compressed G1, got %d", len(pidBytes))
 	}
+	var pidValue [48]byte
+	copy(pidValue[:], pidBytes)
 
 	// Create pseudonym structure
 	pseudonym := &Pseudonym{
 		Value:     pidValue,
 		SessionID: sessionID,
-		Timestamp: time.Now().UnixNano(),
 	}
 
 	// Create derivation data for ZK proofs
@@ -137,10 +119,6 @@ func ValidatePseudonym(pid *Pseudonym) bool {
 		return false
 	}
 
-	// Try to deserialize as G1 point to verify it's valid
-	// Note: If G1.Bytes() returns uncompressed format and we stored first 48 bytes,
-	// deserialization might fail. In that case, we need to store full format or use
-	// a different validation approach (e.g., just check format, not deserialize)
 	g1, err := classical.G1FromBytes(pid.Value[:])
 	if err != nil {
 		// Reject malformed/invalid encodings to prevent accepting bad pseudonyms
@@ -156,7 +134,6 @@ func PseudonymFromBytes(value [48]byte, sessionID []byte) (*Pseudonym, error) {
 	pid := &Pseudonym{
 		Value:     value,
 		SessionID: sessionID,
-		Timestamp: time.Now().UnixNano(),
 	}
 
 	if !ValidatePseudonym(pid) {

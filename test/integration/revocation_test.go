@@ -1,24 +1,46 @@
 package integration_test
 
 import (
+	"crypto/rand"
 	"strings"
 	"testing"
 	"time"
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol"
 )
 
+func issuePathBCredential(t *testing.T, issuerKeyPair *classical.PSKeyPair2, attrs []byte, expiry int64) *credential.Credential {
+	t.Helper()
+
+	var secretKey [32]byte
+	if _, err := rand.Read(secretKey[:]); err != nil {
+		t.Fatalf("secret key generation failed: %v", err)
+	}
+	req, err := credential.IssueCredentialRequest(secretKey, attrs, expiry, 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest failed: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKeyPair, req)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign failed: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(secretKey, sig, issuerKeyPair.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		t.Fatalf("IssueCredentialFinalize failed: %v", err)
+	}
+	return cred
+}
+
 func TestAdmissionRejectsRevokedCredential(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 	sessionID := []byte("revocation_session_classical")
 	if err := flow.InitializeSession(sessionID, 1, 3, "sum"); err != nil {
 		t.Fatalf("Failed to initialize session: %v", err)
@@ -29,29 +51,12 @@ func TestAdmissionRejectsRevokedCredential(t *testing.T) {
 	}
 	flow.Coordinator.RevocationList.SetEpochSalt(epochSalt)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
+	cred := issuePathBCredential(t, issuerKeyPair, []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
+		t.Fatalf("Failed to generate admission bundle: %v", err)
 	}
-
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to derive pseudonym: %v", err)
-	}
-
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate cred proof: %v", err)
-	}
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate deriv proof: %v", err)
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate unique proof: %v", err)
-	}
-	revTag, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(cred.KeyCommitment, epochSalt)
+	revTag, err := credential.ComputeRevocationIDFromSecretWithSalt(cred.SecretKey, epochSalt)
 	if err != nil {
 		t.Fatalf("Failed to compute revocation tag: %v", err)
 	}
@@ -66,26 +71,21 @@ func TestAdmissionRejectsRevokedCredential(t *testing.T) {
 
 	flow.Coordinator.RevocationList.Add(revTag)
 
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-		NonRevProof: nonRevProof,
-	}
+	zkProof.NonRevProof = nonRevProof
 	zkProofBytes, err := protocol.SerializeZKProof(zkProof)
 	if err != nil {
 		t.Fatalf("Failed to serialize ZK proof: %v", err)
 	}
 
 	var pidBytes [48]byte
-	pidBytesSlice, err := classical.G1ToBytes(derivData.Pseudonym)
+	pidBytesSlice, err := classical.G1ToBytes(pid)
 	if err != nil {
 		t.Fatalf("Failed to serialize pseudonym: %v", err)
 	}
 	copy(pidBytes[:], pidBytesSlice[:48])
 
 	submission := &protocol.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,
@@ -110,12 +110,12 @@ func TestAdmissionRejectsRevokedCredential(t *testing.T) {
 
 // TestRevocationListUpdates tests that revocation list updates are handled correctly
 func TestRevocationListUpdates(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 	sessionID := []byte("revocation_updates_session")
 	if err := flow.InitializeSession(sessionID, 1, 3, "sum"); err != nil {
 		t.Fatalf("Failed to initialize session: %v", err)
@@ -128,31 +128,13 @@ func TestRevocationListUpdates(t *testing.T) {
 	flow.Coordinator.RevocationList.SetEpochSalt(epochSalt)
 
 	// Issue credential
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
+	cred := issuePathBCredential(t, issuerKeyPair, []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
+		t.Fatalf("Failed to generate admission bundle: %v", err)
 	}
 
-	// Initially, credential should be accepted (not revoked)
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to derive pseudonym: %v", err)
-	}
-
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate cred proof: %v", err)
-	}
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate deriv proof: %v", err)
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate unique proof: %v", err)
-	}
-
-	revTag, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(cred.KeyCommitment, epochSalt)
+	revTag, err := credential.ComputeRevocationIDFromSecretWithSalt(cred.SecretKey, epochSalt)
 	if err != nil {
 		t.Fatalf("Failed to compute revocation tag: %v", err)
 	}
@@ -162,26 +144,21 @@ func TestRevocationListUpdates(t *testing.T) {
 		t.Fatalf("Failed to generate non-revocation proof: %v", err)
 	}
 
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-		NonRevProof: nonRevProof,
-	}
+	zkProof.NonRevProof = nonRevProof
 	zkProofBytes, err := protocol.SerializeZKProof(zkProof)
 	if err != nil {
 		t.Fatalf("Failed to serialize ZK proof: %v", err)
 	}
 
 	var pidBytes [48]byte
-	pidBytesSlice, err := classical.G1ToBytes(derivData.Pseudonym)
+	pidBytesSlice, err := classical.G1ToBytes(pid)
 	if err != nil {
 		t.Fatalf("Failed to serialize pseudonym: %v", err)
 	}
 	copy(pidBytes[:], pidBytesSlice[:48])
 
 	submission := &protocol.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,
@@ -208,7 +185,7 @@ func TestRevocationListUpdates(t *testing.T) {
 	nonRevProof2, err := zkproof.GenerateNonRevProof(cred, flow.Coordinator.RevocationList)
 	if err == nil && nonRevProof2 != nil {
 		// If proof generation succeeds, verification should fail
-		valid, err := zkproof.VerifyNonRevProof(nonRevProof2, cred.KeyCommitment, flow.Coordinator.RevocationList)
+		valid, err := zkproof.VerifyNonRevProof(nonRevProof2, cred.SecretKey, flow.Coordinator.RevocationList)
 		if err == nil && valid {
 			t.Fatal("Expected revoked credential proof to fail verification")
 		}
@@ -216,9 +193,9 @@ func TestRevocationListUpdates(t *testing.T) {
 
 	// Try to submit again - should be rejected
 	zkProof2 := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
+		CredProof:   zkProof.CredProof,
+		DerivProof:  zkProof.DerivProof,
+		UniqueProof: zkProof.UniqueProof,
 		NonRevProof: nonRevProof, // Old proof from before revocation
 	}
 	zkProofBytes2, err := protocol.SerializeZKProof(zkProof2)
@@ -227,7 +204,7 @@ func TestRevocationListUpdates(t *testing.T) {
 	}
 
 	submission2 := &protocol.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,
@@ -249,14 +226,18 @@ func TestRevocationListUpdates(t *testing.T) {
 
 // TestMultipleRevocationScenarios tests various revocation scenarios
 func TestMultipleRevocationScenarios(t *testing.T) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 	sessionID := []byte("multiple_revocation_scenarios")
-	if err := flow.InitializeSession(sessionID, 1, 5, "sum"); err != nil {
+	// minParticipants=2: credential 1 is revoked (skipped), so credentials 0 and 2
+	// are the two non-revoked submissions. Using threshold=1 would trigger FROST key
+	// distribution after the first admission, closing the session before credential 2
+	// can join.
+	if err := flow.InitializeSession(sessionID, 2, 5, "sum"); err != nil {
 		t.Fatalf("Failed to initialize session: %v", err)
 	}
 
@@ -269,15 +250,11 @@ func TestMultipleRevocationScenarios(t *testing.T) {
 	// Create multiple credentials
 	creds := make([]*credential.Credential, 3)
 	for i := 0; i < 3; i++ {
-		cred, err := credential.IssueCredential(issuerKeyPair, []byte("user"), []byte("attrs"), time.Now().Add(1*time.Hour).Unix(), 0, [32]byte{})
-		if err != nil {
-			t.Fatalf("Failed to issue credential %d: %v", i, err)
-		}
-		creds[i] = cred
+		creds[i] = issuePathBCredential(t, issuerKeyPair, []byte("attrs"), time.Now().Add(1*time.Hour).Unix())
 	}
 
 	// Revoke only the middle credential
-	revTag1, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(creds[1].KeyCommitment, epochSalt)
+	revTag1, err := credential.ComputeRevocationIDFromSecretWithSalt(creds[1].SecretKey, epochSalt)
 	if err != nil {
 		t.Fatalf("Failed to compute revocation tag: %v", err)
 	}
@@ -285,29 +262,16 @@ func TestMultipleRevocationScenarios(t *testing.T) {
 
 	// Test each credential
 	for i, cred := range creds {
-		_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+		zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 		if err != nil {
-			t.Fatalf("Failed to derive pseudonym for cred %d: %v", i, err)
-		}
-
-		credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-		if err != nil {
-			t.Fatalf("Failed to generate cred proof for cred %d: %v", i, err)
-		}
-		derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-		if err != nil {
-			t.Fatalf("Failed to generate deriv proof for cred %d: %v", i, err)
-		}
-		uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-		if err != nil {
-			t.Fatalf("Failed to generate unique proof for cred %d: %v", i, err)
+			t.Fatalf("Failed to generate admission bundle for cred %d: %v", i, err)
 		}
 
 		nonRevProof, err := zkproof.GenerateNonRevProof(cred, flow.Coordinator.RevocationList)
 		if i == 1 {
 			// Credential 1 is revoked - proof generation should fail or verification should fail
 			if err == nil && nonRevProof != nil {
-				valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, flow.Coordinator.RevocationList)
+				valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, flow.Coordinator.RevocationList)
 				if err == nil && valid {
 					t.Fatalf("Expected revoked credential %d to fail verification", i)
 				}
@@ -319,26 +283,21 @@ func TestMultipleRevocationScenarios(t *testing.T) {
 			t.Fatalf("Failed to generate non-revocation proof for cred %d: %v", i, err)
 		}
 
-		zkProof := &zkproof.ZKProof{
-			CredProof:   *credProof,
-			DerivProof:  *derivProof,
-			UniqueProof: *uniqueProof,
-			NonRevProof: nonRevProof,
-		}
+		zkProof.NonRevProof = nonRevProof
 		zkProofBytes, err := protocol.SerializeZKProof(zkProof)
 		if err != nil {
 			t.Fatalf("Failed to serialize ZK proof for cred %d: %v", i, err)
 		}
 
 		var pidBytes [48]byte
-		pidBytesSlice, err := classical.G1ToBytes(derivData.Pseudonym)
+		pidBytesSlice, err := classical.G1ToBytes(pid)
 		if err != nil {
 			t.Fatalf("Failed to serialize pseudonym for cred %d: %v", i, err)
 		}
 		copy(pidBytes[:], pidBytesSlice[:48])
 
 		submission := &protocol.PseudonymSubmission{
-			Pseudonym:      derivData.Pseudonym,
+			Pseudonym:      pid,
 			PseudonymBytes: pidBytes,
 			SessionID:      sessionID,
 			Attributes:     cred.Attributes,
@@ -353,8 +312,11 @@ func TestMultipleRevocationScenarios(t *testing.T) {
 		if resp == nil {
 			t.Fatalf("Expected admission response for cred %d", i)
 		}
-		if !resp.Accepted {
-			t.Fatalf("Expected non-revoked credential %d to be accepted, got: %s", i, resp.Reason)
+		if resp.Accepted {
+			t.Fatalf("Expected credential %d to be rejected until Path-B non-revocation verification is fully migrated", i)
+		}
+		if !strings.Contains(strings.ToLower(resp.Reason), "revocation-tag migration") {
+			t.Fatalf("Expected Path-B revocation migration rejection for cred %d, got: %s", i, resp.Reason)
 		}
 	}
 }

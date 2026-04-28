@@ -6,117 +6,76 @@ import (
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 )
 
-// BenchmarkZKProofGenerationClassical benchmarks classical ZK proof generation (all 3 proofs)
-func BenchmarkZKProofGenerationClassical(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+func issuePathBCredentialForBench(b *testing.B) (*credential.Credential, *classical.PSKeyPair2Public) {
+	b.Helper()
+	issuerKP2, err := classical.GeneratePSKeyPair2()
 	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
+		b.Fatalf("GeneratePSKeyPair2: %v", err)
 	}
-
-	userID := []byte("benchmark_user_classical")
-	attributes := []byte("authorized")
-	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
+	secret, err := classical.GenerateRandomScalar()
 	if err != nil {
-		b.Fatalf("Failed to issue credential: %v", err)
+		b.Fatalf("GenerateRandomScalar: %v", err)
 	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		b.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+	attrs := []byte("authorized")
+	expiry := time.Now().Add(365 * 24 * time.Hour).Unix()
+	req, err := credential.IssueCredentialRequest(sk, attrs, expiry, 0, [32]byte{})
+	if err != nil {
+		b.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req)
+	if err != nil {
+		b.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		b.Fatalf("IssueCredentialFinalize: %v", err)
+	}
+	return cred, issuerKP2.Public()
+}
 
-	var secretKey [32]byte
-	copy(secretKey[:], cred.SecretKey[:])
+// BenchmarkGenerateAdmissionBundle benchmarks Path-B joint proof generation.
+func BenchmarkGenerateAdmissionBundle(b *testing.B) {
+	cred, _ := issuePathBCredentialForBench(b)
 	sessionID := []byte("benchmark_session_classical")
-
-	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
-	if err != nil {
-		b.Fatalf("Failed to derive pseudonym: %v", err)
-	}
-
-	pidG1 := derivData.Pseudonym
 
 	b.ResetTimer()
 	b.ReportAllocs()
-
 	for i := 0; i < b.N; i++ {
-		_, err := zkproof.GenerateCredProof(cred, pidG1, sessionID)
+		_, _, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 		if err != nil {
-			b.Fatalf("Failed to generate cred proof: %v", err)
-		}
-
-		_, err = zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
-		if err != nil {
-			b.Fatalf("Failed to generate deriv proof: %v", err)
-		}
-
-		_, err = zkproof.GenerateUniqueProof(secretKey, pidG1, sessionID)
-		if err != nil {
-			b.Fatalf("Failed to generate unique proof: %v", err)
+			b.Fatalf("GenerateAdmissionBundle: %v", err)
 		}
 	}
 }
 
-// BenchmarkZKProofVerificationClassical benchmarks classical ZK proof verification
-func BenchmarkZKProofVerificationClassical(b *testing.B) {
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
-	if err != nil {
-		b.Fatalf("Failed to generate issuer key pair: %v", err)
-	}
-
-	userID := []byte("benchmark_user_classical")
-	attributes := []byte("authorized")
-	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
-	if err != nil {
-		b.Fatalf("Failed to issue credential: %v", err)
-	}
-
-	var secretKey [32]byte
-	copy(secretKey[:], cred.SecretKey[:])
+// BenchmarkVerifyAdmissionBundle benchmarks Path-B joint proof verification.
+func BenchmarkVerifyAdmissionBundle(b *testing.B) {
+	cred, issuerPK2 := issuePathBCredentialForBench(b)
 	sessionID := []byte("benchmark_session_classical")
 
-	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
+	bundle, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
-		b.Fatalf("Failed to derive pseudonym: %v", err)
-	}
-
-	pidG1 := derivData.Pseudonym
-
-	credProof, err := zkproof.GenerateCredProof(cred, pidG1, sessionID)
-	if err != nil {
-		b.Fatalf("Failed to generate cred proof: %v", err)
-	}
-
-	derivProof, err := zkproof.GenerateDerivProof(secretKey, pidG1, sessionID)
-	if err != nil {
-		b.Fatalf("Failed to generate deriv proof: %v", err)
-	}
-
-	uniqueProof, err := zkproof.GenerateUniqueProof(secretKey, pidG1, sessionID)
-	if err != nil {
-		b.Fatalf("Failed to generate unique proof: %v", err)
+		b.Fatalf("GenerateAdmissionBundle: %v", err)
 	}
 
 	b.ResetTimer()
 	b.ReportAllocs()
-
 	for i := 0; i < b.N; i++ {
-		_, err := zkproof.VerifyCredProof(credProof, pidG1, issuerKeyPair, sessionID, cred.Attributes, cred.ExpiryTime)
+		ok, err := zkproof.VerifyZKProof(bundle, pid, issuerPK2, nil, sessionID, cred.Attributes, cred.ExpiryTime)
 		if err != nil {
-			b.Fatalf("Failed to verify cred proof: %v", err)
+			b.Fatalf("VerifyZKProof: %v", err)
 		}
-
-		_, err = zkproof.VerifyDerivProof(derivProof, pidG1, sessionID)
-		if err != nil {
-			b.Fatalf("Failed to verify deriv proof: %v", err)
-		}
-
-		_, err = zkproof.VerifyUniqueProof(uniqueProof, pidG1, sessionID)
-		if err != nil {
-			b.Fatalf("Failed to verify unique proof: %v", err)
+		if !ok {
+			b.Fatal("VerifyZKProof returned false")
 		}
 	}
 }

@@ -35,6 +35,15 @@ func TestFROSTRound1CommitmentAndListHTTP(t *testing.T) {
 		t.Fatalf("PrepareFROSTKeys: %v", err)
 	}
 
+	// PrepareFROSTKeys sets AssignedFROSTIndex on each participant. Read back the
+	// assigned indices so the test can submit correct pseudonym_bytes per index.
+	s.ParticipantMutex.RLock()
+	p1 := s.Participants[string(kb1[:])]
+	p2 := s.Participants[string(kb2[:])]
+	idx1 := p1.AssignedFROSTIndex
+	idx2 := p2.AssignedFROSTIndex
+	s.ParticipantMutex.RUnlock()
+
 	s.FROSTMu.Lock()
 	s.FROSTKeyShares = nil
 	s.FROSTMu.Unlock()
@@ -46,16 +55,18 @@ func TestFROSTRound1CommitmentAndListHTTP(t *testing.T) {
 	h := NewMessageHandlers(flow)
 
 	c1 := &messages.FROSTCommitment{
-		SessionID: sessionID,
-		Index:     1,
-		Hiding:    []byte{1, 2, 3},
-		Binding:   []byte{4, 5, 6},
+		SessionID:      sessionID,
+		Index:          idx1,
+		Hiding:         []byte{1, 2, 3},
+		Binding:        []byte{4, 5, 6},
+		PseudonymBytes: kb1[:],
 	}
 	c2 := &messages.FROSTCommitment{
-		SessionID: sessionID,
-		Index:     2,
-		Hiding:    []byte{7, 8, 9},
-		Binding:   []byte{10, 11, 12},
+		SessionID:      sessionID,
+		Index:          idx2,
+		Hiding:         []byte{7, 8, 9},
+		Binding:        []byte{10, 11, 12},
+		PseudonymBytes: kb2[:],
 	}
 	body1, _ := messages.SerializeFROSTCommitment(c1)
 	body2, _ := messages.SerializeFROSTCommitment(c2)
@@ -88,7 +99,8 @@ func TestFROSTRound1CommitmentAndListHTTP(t *testing.T) {
 	if s.FROSTCommitmentListReady == nil || len(s.FROSTCommitmentListReady.Commitments) != 2 {
 		t.Fatalf("commitment list: %+v", s.FROSTCommitmentListReady)
 	}
-	if s.FROSTCommitmentListReady.Commitments[0].Index != 1 || s.FROSTCommitmentListReady.Commitments[1].Index != 2 {
+	// Indices are 1 and 2 because kb1 (0x10…) < kb2 (0x20…) lexicographically.
+	if s.FROSTCommitmentListReady.Commitments[0].Index != idx1 || s.FROSTCommitmentListReady.Commitments[1].Index != idx2 {
 		t.Fatal("commitments not sorted by index")
 	}
 

@@ -24,7 +24,7 @@ func TestNonRevProofClassical(t *testing.T) {
 		epochSalt[i] = byte(i + 1)
 	}
 
-	revTag, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(cred.KeyCommitment, epochSalt)
+	revTag, err := credential.ComputeRevocationIDFromSecretWithSalt(cred.SecretKey, epochSalt)
 	if err != nil {
 		t.Fatalf("Failed to compute revocation tag: %v", err)
 	}
@@ -45,13 +45,13 @@ func TestNonRevProofClassical(t *testing.T) {
 		t.Fatal("Expected non-revocation proof to carry epoch salt")
 	}
 
-	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, revocationList)
+	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, revocationList)
 	if err != nil || !valid {
 		t.Fatalf("Expected non-revocation proof to verify, err=%v", err)
 	}
 
 	revocationList.Add(revTag)
-	if valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, revocationList); err == nil || valid {
+	if valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, revocationList); err == nil || valid {
 		t.Fatal("Expected revoked credential to fail non-revocation verification")
 	}
 
@@ -62,7 +62,7 @@ func TestNonRevProofClassical(t *testing.T) {
 	tamperList := credential.NewRevocationList()
 	tamperList.SetEpochSalt(epochSalt)
 	tamperList.Add(otherTag)
-	if valid, err := zkproof.VerifyNonRevProof(&tampered, cred.KeyCommitment, tamperList); err == nil || valid {
+	if valid, err := zkproof.VerifyNonRevProof(&tampered, cred.SecretKey, tamperList); err == nil || valid {
 		t.Fatal("Expected tampered non-revocation proof to fail verification")
 	}
 }
@@ -101,7 +101,7 @@ func TestNonRevProofWrongRoot(t *testing.T) {
 	differentList.Add([32]byte{0xFF, 0xFE, 0xFD})
 
 	// Should fail because root doesn't match
-	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, differentList)
+	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, differentList)
 	if err == nil || valid {
 		t.Fatal("Expected wrong root to fail verification")
 	}
@@ -144,7 +144,7 @@ func TestNonRevProofEpochSaltMismatch(t *testing.T) {
 	revocationList2.Add(otherTag)
 
 	// Should fail because epoch salt doesn't match
-	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, revocationList2)
+	valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, revocationList2)
 	if err == nil || valid {
 		t.Fatal("Expected epoch salt mismatch to fail verification")
 	}
@@ -174,7 +174,7 @@ func TestNonRevProofEmptyList(t *testing.T) {
 	}
 	if nonRevProof != nil {
 		// If proof is generated, it should verify
-		valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.KeyCommitment, emptyList)
+		valid, err := zkproof.VerifyNonRevProof(nonRevProof, cred.SecretKey, emptyList)
 		if err != nil || !valid {
 			t.Fatalf("Expected empty list proof to verify, err=%v", err)
 		}
@@ -219,14 +219,14 @@ func TestNonRevProofReplayAttack(t *testing.T) {
 	revocationList2.Add(otherTag)
 
 	// Old proof should not verify against new epoch (different salt)
-	valid, err := zkproof.VerifyNonRevProof(proof1, cred.KeyCommitment, revocationList2)
+	valid, err := zkproof.VerifyNonRevProof(proof1, cred.SecretKey, revocationList2)
 	if err == nil || valid {
 		t.Fatal("Expected replay attack (old proof with new epoch) to fail")
 	}
 
 	// Even if we add the same tags, the epoch salt change should prevent replay
 	revocationList2.Add([32]byte{0x04, 0x05, 0x06})
-	valid, err = zkproof.VerifyNonRevProof(proof1, cred.KeyCommitment, revocationList2)
+	valid, err = zkproof.VerifyNonRevProof(proof1, cred.SecretKey, revocationList2)
 	if err == nil || valid {
 		t.Fatal("Expected replay attack to fail even with same tags")
 	}

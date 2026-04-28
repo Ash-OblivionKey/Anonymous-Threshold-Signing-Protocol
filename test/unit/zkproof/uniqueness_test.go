@@ -47,12 +47,12 @@ func TestGenerateUniqueProof(t *testing.T) {
 		t.Fatal("Proof is nil")
 	}
 
-	if proof.Commitment1 == nil {
-		t.Error("Proof missing Commitment1")
+	if proof.CommitmentPid == nil {
+		t.Error("Proof missing CommitmentPid")
 	}
 
-	if proof.Response1 == nil {
-		t.Error("Proof missing Response1")
+	if proof.Response == nil {
+		t.Error("Proof missing Response")
 	}
 }
 
@@ -141,8 +141,8 @@ func TestUniqueProofSoundness(t *testing.T) {
 	tamperedResponse := &classical.Scalar{}
 	tamperedResponse.SetBytes([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})
 	tamperedProof := &zkproof.Proof{
-		Commitment1: proof.Commitment1,
-		Response1:   tamperedResponse,
+		CommitmentPid: proof.CommitmentPid,
+		Response:      tamperedResponse,
 	}
 
 	// Verify tampered proof should fail

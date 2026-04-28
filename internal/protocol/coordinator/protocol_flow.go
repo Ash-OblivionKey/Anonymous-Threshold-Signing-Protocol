@@ -17,8 +17,8 @@ import (
 	"tsig/internal/protocol/messages"
 )
 
-// NewProtocolFlow creates a new protocol flow instance (classical admission path).
-func NewProtocolFlow(issuerKeyPair *classical.PSKeyPair) *ProtocolFlow {
+// NewProtocolFlow creates a new protocol flow instance.
+func NewProtocolFlow(issuerKeyPair interface{}) *ProtocolFlow {
 	return &ProtocolFlow{
 		IssuerKeyPair: issuerKeyPair,
 	}
@@ -34,12 +34,23 @@ func (pf *ProtocolFlow) InitializeSession(
 }
 
 // InitializeSessionWithDeadline initializes a new session with a deadline.
+// Returns an error if a previous session is still active (not yet completed or
+// cancelled), to prevent accidental overwrite of an in-progress session.
 func (pf *ProtocolFlow) InitializeSessionWithDeadline(
 	sessionID []byte,
 	minParticipants, maxParticipants int,
 	mpcFunction string,
 	deadline int64,
 ) error {
+	if pf.Coordinator != nil {
+		pf.Coordinator.ParticipantMutex.RLock()
+		existingStatus := pf.Coordinator.Status
+		pf.Coordinator.ParticipantMutex.RUnlock()
+		if existingStatus != SessionStatusCompleted && existingStatus != SessionStatusCancelled {
+			return fmt.Errorf("cannot initialize new session: existing session is still active (status %d)", existingStatus)
+		}
+	}
+
 	session, err := NewSession(sessionID, minParticipants, maxParticipants, mpcFunction, deadline)
 	if err != nil {
 		return err
@@ -178,6 +189,11 @@ func sortedParticipantKeys(participants map[string]*Participant) []string {
 // participants (lexicographic pseudonym key order) and stores wire-encoded shares
 // in FROSTKeyShares. Sets FROSTGroupPK, FROSTMessageToSign, and SessionStatusFROSTKeyDist.
 // Idempotent if distributed FROST key material is already prepared.
+//
+// Lock discipline: ParticipantMutex is held only during the cheap participant-data
+// collection phase and the final write-back phase.  The expensive TrustedDealerKeyGen
+// call is made without any session lock so that concurrent admission, relay, and status
+// queries are not blocked for the duration of keygen.
 func PrepareFROSTKeys(s *Session, threshold int) error {
 	if s == nil {
 		return errors.New("nil session")
@@ -186,15 +202,15 @@ func PrepareFROSTKeys(s *Session, threshold int) error {
 		return fmt.Errorf("invalid threshold %d", threshold)
 	}
 
+	// ── Phase 1: collect participant data under ParticipantMutex ─────────────
 	s.ParticipantMutex.Lock()
-	defer s.ParticipantMutex.Unlock()
-
 	if s.Status >= SessionStatusFROSTKeyDist {
+		s.ParticipantMutex.Unlock()
 		return nil
 	}
-
 	keys := sortedParticipantKeys(s.Participants)
 	if len(keys) < threshold {
+		s.ParticipantMutex.Unlock()
 		return fmt.Errorf("need at least %d admitted participants, have %d", threshold, len(keys))
 	}
 	keys = keys[:threshold]
@@ -208,11 +224,22 @@ func PrepareFROSTKeys(s *Session, threshold int) error {
 		if i == 0 {
 			agreedGroupID = p.SigningGroupID
 		} else if p.SigningGroupID != agreedGroupID {
+			s.ParticipantMutex.Unlock()
 			return fmt.Errorf("SigningGroupID mismatch at signer %d: got %x, want %x",
 				i, p.SigningGroupID[:8], agreedGroupID[:8])
 		}
+		// KeyShareIndex from the credential is informational only.  The actual
+		// FROST signer indices (1…t) are assigned by TrustedDealerKeyGen in
+		// admission order below, not derived from the credential.  Enforcing
+		// equality here would reject valid participants whose credential was
+		// issued with a pre-planned index that differs from their lexicographic
+		// admission position — an ordering the coordinator does not control.
 	}
+	sessionID := append([]byte(nil), s.SessionID...)
+	s.ParticipantMutex.Unlock()
+	// ─────────────────────────────────────────────────────────────────────────
 
+	// ── Phase 2: keygen — no session locks held ───────────────────────────────
 	t := uint16(threshold)
 	gpk, shares, err := frost.TrustedDealerKeyGen(t, t, rand.Reader)
 	if err != nil {
@@ -224,23 +251,49 @@ func PrepareFROSTKeys(s *Session, threshold int) error {
 		return fmt.Errorf("marshal group public key: %w", err)
 	}
 
-	s.FROSTMu.Lock()
-	defer s.FROSTMu.Unlock()
-
-	if s.FROSTKeyShares == nil {
-		s.FROSTKeyShares = make(map[string][]byte)
-	}
-	for j, pk := range keys {
+	wireShares := make([][]byte, len(keys))
+	for j := range keys {
 		wire, err := frost.MarshalKeyShareWire(shares[j])
 		if err != nil {
 			return fmt.Errorf("marshal key share %d: %w", j, err)
 		}
-		s.FROSTKeyShares[pk] = wire
+		wireShares[j] = wire
+	}
+	// ─────────────────────────────────────────────────────────────────────────
+
+	// ── Phase 3: write FROST state under FROSTMu ─────────────────────────────
+	s.FROSTMu.Lock()
+	if s.FROSTKeyShares == nil {
+		s.FROSTKeyShares = make(map[string][]byte)
+	}
+	for j, pk := range keys {
+		s.FROSTKeyShares[pk] = wireShares[j]
 	}
 	s.FROSTGroupPK = gpkWire
 	s.FROSTSigningGroupID = agreedGroupID
-	s.FROSTMessageToSign = append([]byte(nil), s.SessionID...)
+	s.FROSTMessageToSign = sessionID
+	s.FROSTMu.Unlock()
+	// ─────────────────────────────────────────────────────────────────────────
+
+	// ── Phase 4: update participant indices and session status ────────────────
+	s.ParticipantMutex.Lock()
+	// Re-check idempotency: another concurrent caller may have completed keygen
+	// while the locks were released in phases 2–3.
+	if s.Status >= SessionStatusFROSTKeyDist {
+		s.ParticipantMutex.Unlock()
+		return nil
+	}
+	for j, pk := range keys {
+		if p, ok := s.Participants[pk]; ok {
+			// Record the coordinator-assigned signer index so the commitment and
+			// partial-sig handlers can authenticate submissions (see AssignedFROSTIndex).
+			p.AssignedFROSTIndex = uint16(j + 1)
+		}
+	}
 	s.Status = SessionStatusFROSTKeyDist
+	s.ParticipantMutex.Unlock()
+	// ─────────────────────────────────────────────────────────────────────────
+
 	return nil
 }
 
@@ -429,20 +482,14 @@ func GeneratePseudonymAndProof(
 		return nil, fmt.Errorf("failed to generate derivation proof: %w", err)
 	}
 
-	uniqueProof, err := zkproof.GenerateUniqueProof(secretKey, pidG1, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate uniqueness proof: %w", err)
-	}
-
 	nonRevProof, err := zkproof.GenerateNonRevProof(cred, revocationList)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate non-revocation proof: %w", err)
 	}
 
 	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
+		CredProof:  *credProof,
+		DerivProof: *derivProof,
 		NonRevProof: nonRevProof,
 	}
 

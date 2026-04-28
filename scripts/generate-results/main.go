@@ -47,6 +47,7 @@ type ComprehensiveResult struct {
 	Target                 string
 	Variant                string
 	MeanAllocsPerOp        float64 // mean allocs/op from bench lines (0 if N/A)
+	CPUCyclesEst           float64 // estimated CPU cycles/op = MeanTimeMs × 1e6 × CPU_GHz; 0 if GHz unknown
 }
 
 func main() {
@@ -591,6 +592,9 @@ func determineCategory(benchmark string) string {
 	if strings.Contains(benchmarkLower, "zkproof") || strings.Contains(benchmarkLower, "proof") {
 		return "ZK Proof Performance"
 	}
+	if strings.Contains(benchmarkLower, "admissionbundle") {
+		return "ZK Proof Performance"
+	}
 	if strings.Contains(benchmarkLower, "e2e") || strings.Contains(benchmarkLower, "endtoend") ||
 		strings.Contains(benchmarkLower, "protocolflow") {
 		return "End-to-End Protocol"
@@ -607,6 +611,9 @@ func determineCategory(benchmark string) string {
 func determineMode(benchmark string) string {
 	benchmarkLower := strings.ToLower(benchmark)
 	if strings.Contains(benchmarkLower, "classical") {
+		return "Classical"
+	}
+	if strings.Contains(benchmarkLower, "pathb") || strings.Contains(benchmarkLower, "admissionbundle") {
 		return "Classical"
 	}
 	return "Both"
@@ -880,6 +887,12 @@ func categorizeOperation(benchmark string) string {
 		}
 		return "ZK Proof Generation"
 	}
+	if strings.Contains(benchmarkLower, "generateadmissionbundle") {
+		return "ZK Proof Generation"
+	}
+	if strings.Contains(benchmarkLower, "verifyadmissionbundle") {
+		return "ZK Proof Verification"
+	}
 	// Generic "verify" check (after ZK proof checks)
 	if strings.Contains(benchmarkLower, "verify") {
 		return "Verification"
@@ -959,10 +972,42 @@ type SecurityMetric struct {
 }
 
 // generateSeparatedCSVs generates separate, clean CSV files for different purposes
+// parseCPUGHz extracts the nominal clock speed in GHz from a CPU model string.
+// Examples: "Intel Core i7-10700K @ 3.80GHz" → 3.80
+//           "AMD Ryzen 9 5950X 16-Core Processor" → 0 (no GHz found)
+func parseCPUGHz(cpuStr string) float64 {
+	// Match patterns like "3.80GHz", "3.80 GHz", "3800MHz"
+	reGHz := regexp.MustCompile(`(\d+\.?\d*)\s*GHz`)
+	reMHz := regexp.MustCompile(`(\d+\.?\d*)\s*MHz`)
+	if m := reGHz.FindStringSubmatch(cpuStr); len(m) > 1 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			return v
+		}
+	}
+	if m := reMHz.FindStringSubmatch(cpuStr); len(m) > 1 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			return v / 1000.0
+		}
+	}
+	return 0
+}
+
 func generateSeparatedCSVs(results []ComprehensiveResult, outputDir string) {
 	// Get metadata
 	timestamp := getTimestamp()
 	envInfo := getEnvironmentInfo()
+
+	// Annotate each timing result with estimated CPU cycles.
+	// cycles/op = Mean_Time_ms × 1e6 × CPU_GHz
+	// (time_ms / 1000 seconds × GHz × 1e9 Hz = Mean_Time_ms × GHz × 1e6)
+	cpuGHz := parseCPUGHz(envInfo["cpu"])
+	if cpuGHz > 0 {
+		for i := range results {
+			if results[i].MeanTimeMs > 0 {
+				results[i].CPUCyclesEst = results[i].MeanTimeMs * cpuGHz * 1e6
+			}
+		}
+	}
 
 	// One file with every row (SUCCESS / FAIL / SKIP / security synthetic) — no high-level filtering
 	generateFullBenchmarkResultsCSV(results, outputDir, timestamp, envInfo)
@@ -994,6 +1039,7 @@ func generateFullBenchmarkResultsCSV(results []ComprehensiveResult, outputDir st
 		"exclude them when counting timed benchmarks (rows where Mean_Time_ms > 0). " +
 		"See also performance_metrics.csv (timing focus), message_sizes.csv (size focus)."})
 
+	writer.Write([]string{"# Note_CPU_Cycles:", "CPU_Cycles_est = Mean_Time_ms × GHz × 1e6. Derived from nominal clock speed parsed from the CPU header line. Zero when clock speed is unknown. For publication, verify against actual hardware specs."})
 	writer.Write([]string{
 		"Status",
 		"Benchmark",
@@ -1007,6 +1053,7 @@ func generateFullBenchmarkResultsCSV(results []ComprehensiveResult, outputDir st
 		"CI95_Lower_ms",
 		"CI95_Upper_ms",
 		"Throughput_ops_per_sec",
+		"CPU_Cycles_est",
 		"Size_bytes_B_per_op",
 		"Mean_allocs_per_op",
 		"Sample_Size",
@@ -1045,6 +1092,7 @@ func generateFullBenchmarkResultsCSV(results []ComprehensiveResult, outputDir st
 			formatFloat(r.CI95LowerMs),
 			formatFloat(r.CI95UpperMs),
 			formatFloat(r.ThroughputOps),
+			formatFloat(r.CPUCyclesEst),
 			formatInt64(r.SizeBytes),
 			formatFloat(r.MeanAllocsPerOp),
 			formatInt(r.SampleSize),
@@ -1176,6 +1224,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 	}
 
 	// Write column header
+	writer.Write([]string{"# Note_CPU_Cycles:", "CPU_Cycles_est = Mean_Time_ms × GHz × 1e6 (nominal clock speed from CPU header). Zero when GHz is unavailable."})
 	writer.Write([]string{
 		"Benchmark",
 		"Category",
@@ -1189,6 +1238,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 		"CI95_Lower_ms",
 		"CI95_Upper_ms",
 		"Throughput_ops_per_sec",
+		"CPU_Cycles_est",
 		"Size_bytes",
 		"Mean_allocs_per_op",
 		"Sample_Size",
@@ -1211,6 +1261,7 @@ func generatePerformanceMetricsCSV(results []ComprehensiveResult, outputDir stri
 			formatFloat(r.CI95LowerMs),
 			formatFloat(r.CI95UpperMs),
 			formatFloat(r.ThroughputOps),
+			formatFloat(r.CPUCyclesEst),
 			formatInt64(r.SizeBytes),
 			formatFloat(r.MeanAllocsPerOp),
 			formatInt(r.SampleSize),
@@ -1363,6 +1414,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 	// Write column header
 	// NOTE: Different variants (sum/average/memory) may have same participant counts
 	// Include Variant column to distinguish them and avoid confusion
+	writer.Write([]string{"# Note_CPU_Cycles:", "CPU_Cycles_est = Mean_Time_ms × GHz × 1e6 (nominal clock). Zero when GHz unavailable."})
 	writer.Write([]string{
 		"Benchmark",
 		"Operation",
@@ -1375,6 +1427,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 		"CI95_Lower_ms",
 		"CI95_Upper_ms",
 		"Throughput_ops_per_sec",
+		"CPU_Cycles_est",
 		"Size_bytes",
 		"Mean_allocs_per_op",
 		"Sample_Size",
@@ -1388,7 +1441,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 			r.Benchmark,
 			r.Operation,
 			r.Mode,
-			r.Variant, // Include variant to distinguish sum/average/memory variants
+			r.Variant,
 			formatInt(r.Participants),
 			formatFloat(r.MeanTimeMs),
 			formatFloat(r.StdDevMs),
@@ -1396,6 +1449,7 @@ func generateScalabilityAnalysisCSV(results []ComprehensiveResult, outputDir str
 			formatFloat(r.CI95LowerMs),
 			formatFloat(r.CI95UpperMs),
 			formatFloat(r.ThroughputOps),
+			formatFloat(r.CPUCyclesEst),
 			formatInt64(r.SizeBytes),
 			formatFloat(r.MeanAllocsPerOp),
 			formatInt(r.SampleSize),
@@ -1626,10 +1680,9 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 	for mode, overhead := range overheadByMode {
 		writer.Write([]string{
 			fmt.Sprintf("# ZK_Bundle_Overhead_%s:", mode),
-			fmt.Sprintf("ZK Proof (Total) = sum(π_cred + π_deriv + π_unique) + %d-byte JSON envelope. "+
-				"The envelope is the outer {\"cred_proof\":…,\"deriv_proof\":…,\"unique_proof\":…} map "+
-				"added by SerializeZKProof; SerializeSingleProof omits it. "+
-				"This is not a measurement error — see Notes column on the ZK Proof (Total) row.", overhead),
+			fmt.Sprintf("ZK Proof (Total) = (π_cred + π_deriv) + %d-byte overhead (JSON envelope + zero-valued unique_proof field). "+
+				"SerializeZKProof always emits all three proof keys; π_unique is zero-valued in production bundles (architecture.md §4.4). "+
+				"A reference-only 'Classical_ZKProof_Unique_ref' row is kept for literature comparison.", overhead),
 		})
 	}
 
@@ -1660,10 +1713,10 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 				rowMode = determineModeFromBenchmark(r.Benchmark)
 			}
 			if overhead, ok := overheadByMode[rowMode]; ok {
-				componentSum := r.SizeBytes - overhead
-				notes = fmt.Sprintf("ZK bundle (all proofs); component sum = %d B; +%d-byte JSON envelope ({\"cred_proof\":…} wrapper)", componentSum, overhead)
+				componentSum := r.SizeBytes - overhead // cred + deriv (production bundle)
+				notes = fmt.Sprintf("ZK bundle (π_cred + π_deriv); cred+deriv sum = %d B; +%d-byte envelope+zero-unique overhead", componentSum, overhead)
 			} else {
-				notes = "Total size (all proofs combined)"
+				notes = "Total size (π_cred + π_deriv production bundle)"
 			}
 		} else if strings.Contains(benchmarkLower, "submission") {
 			notes = "Complete submission message"
@@ -1687,9 +1740,11 @@ func generateMessageSizesCSV(results []ComprehensiveResult, outputDir string, ti
 
 // validateZKProofSizeConsistency validates that ZK proof total sizes match sum of individual proofs
 // and returns a map from mode → envelope overhead bytes (total − sum of parts).
-// Expected: Total = sum(π_cred + π_deriv + π_unique) + JSON envelope overhead (~46 bytes).
-// The envelope is the outer {"cred_proof":…,"deriv_proof":…,"unique_proof":…} JSON wrapper added
-// by SerializeZKProof; SerializeSingleProof omits it, so the sum of individual sizes is smaller.
+// Expected: Total = (π_cred + π_deriv) + JSON envelope overhead.
+// The production bundle (Classical_ZKProof_Total) contains only π_cred and π_deriv; π_unique is
+// excluded from production (architecture §4.4). SerializeZKProof always emits the unique_proof key
+// but with a zero-valued struct, so the bundle total is slightly larger than cred+deriv alone due to
+// the zero-unique field and the outer JSON wrapper.
 func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) map[string]int64 {
 	overheadByMode := make(map[string]int64)
 
@@ -1741,37 +1796,37 @@ func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) map[strin
 		}
 	}
 
-	// Validate consistency for each mode
+	// Validate consistency for each mode.
+	// Sum = π_cred + π_deriv only (production bundle; π_unique is omitted per architecture §4.4).
+	// Total = SerializeZKProof({cred, deriv, zero_unique}) which adds a JSON envelope and a
+	// zero-valued unique_proof field, so total > sum is always expected.
 	for mode, ps := range proofsByMode {
-		if ps.cred == 0 || ps.deriv == 0 || ps.unique == 0 || ps.total == 0 {
-			// Missing some measurements, skip validation
+		if ps.cred == 0 || ps.deriv == 0 || ps.total == 0 {
+			// Missing core measurements, skip validation
 			continue
 		}
 
-		sum := ps.cred + ps.deriv + ps.unique
+		sum := ps.cred + ps.deriv
 		overhead := ps.total - sum
 		overheadPercent := float64(overhead) / float64(ps.total) * 100
 
 		overheadByMode[mode] = overhead
 
-		// Expected overhead: the three JSON map keys ("cred_proof":, "deriv_proof":, "unique_proof":)
-		// plus outer braces and separating commas = exactly 46 bytes for a nil NonRevProof.
-		// Allow a small tolerance for future field additions: -10 to +200 bytes.
-		if overhead < -10 {
-			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) < sum of parts (%d) by %d bytes\n",
+		// Expected overhead: JSON envelope keys ("cred_proof":, "deriv_proof":, "unique_proof":)
+		// + outer braces + commas + zero-valued unique_proof struct = typically 50–150 bytes.
+		// Allow a generous tolerance since zero-struct serialization size can vary.
+		if overhead < 0 {
+			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) < sum(cred+deriv) (%d) by %d bytes\n",
 				mode, ps.total, sum, -overhead)
-			fmt.Printf("     ERROR: Total must be >= sum(individual) because SerializeZKProof wraps\n")
-			fmt.Printf("     individual proof objects in an outer JSON map. Check serialization.\n")
+			fmt.Printf("     ERROR: Total must be >= cred+deriv because SerializeZKProof adds JSON envelope overhead.\n")
 			fmt.Printf("     ACTION REQUIRED: Review test/benchmark/size_benchmark_test.go measurement methods\n")
-		} else if overhead > 200 {
-			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) > sum of parts (%d) by %d bytes (%.1f%%)\n",
+		} else if overhead > 300 {
+			fmt.Printf("  WARNING: Size inconsistency (%s): Total (%d) > sum(cred+deriv) (%d) by %d bytes (%.1f%%)\n",
 				mode, ps.total, sum, overhead, overheadPercent)
-			fmt.Printf("     Expected envelope overhead: ~46 bytes (JSON map keys + braces/commas).\n")
-			fmt.Printf("     Large overhead may indicate additional fields (e.g. non_rev_proof) or a\n")
-			fmt.Printf("     serialization method mismatch between individual and bundle measurements.\n")
+			fmt.Printf("     Large overhead may indicate additional fields (e.g. non_rev_proof) in the bundle.\n")
 		} else {
-			// Normal case: overhead is the JSON envelope (keys + braces + commas).
-			fmt.Printf("  Size consistency (%s): Total (%d) = sum(%d) + %d-byte JSON envelope (%.1f%% overhead)\n",
+			// Normal case: overhead = zero-unique field + JSON envelope.
+			fmt.Printf("  Size consistency (%s): Total (%d) = cred+deriv (%d) + %d-byte envelope/zero-unique (%.1f%% overhead)\n",
 				mode, ps.total, sum, overhead, overheadPercent)
 		}
 	}
@@ -1783,17 +1838,8 @@ func validateZKProofSizeConsistency(sizeResults []ComprehensiveResult) map[strin
 func categorizeMessageType(benchmark, operation string) string {
 	benchmarkLower := strings.ToLower(benchmark)
 
-	// Check for specific message types in benchmark name
-	if strings.Contains(benchmarkLower, "credential") {
-		return "Credential"
-	}
-	if strings.Contains(benchmarkLower, "pseudonym") {
-		if strings.Contains(benchmarkLower, "submission") {
-			return "Pseudonym Submission"
-		}
-		return "Pseudonym"
-	}
-	if strings.Contains(benchmarkLower, "zkproof") || strings.Contains(benchmarkLower, "proof") {
+	// ZK proof checks first (before generic "proof" or "cred" matches)
+	if strings.Contains(benchmarkLower, "zkproof") || strings.Contains(benchmarkLower, "zkproof_") {
 		if strings.Contains(benchmarkLower, "cred") {
 			return "ZK Proof (π_cred)"
 		}
@@ -1807,6 +1853,72 @@ func categorizeMessageType(benchmark, operation string) string {
 			return "ZK Proof (Total)"
 		}
 		return "ZK Proof"
+	}
+
+	// MessageSizes sub-benchmarks — match on the sub-benchmark variant name
+	if strings.Contains(benchmarkLower, "messagesizes") || strings.Contains(benchmarkLower, "classical_zkproof") {
+		if strings.Contains(benchmarkLower, "classical_zkproof_cred") {
+			return "ZK Proof (π_cred)"
+		}
+		if strings.Contains(benchmarkLower, "classical_zkproof_deriv") {
+			return "ZK Proof (π_deriv)"
+		}
+		if strings.Contains(benchmarkLower, "classical_zkproof_unique") {
+			return "ZK Proof (π_unique)"
+		}
+		if strings.Contains(benchmarkLower, "classical_zkproof_total") {
+			return "ZK Proof (Total)"
+		}
+		if strings.Contains(benchmarkLower, "classical_pseudonymsubmission") {
+			return "Pseudonym Submission"
+		}
+		if strings.Contains(benchmarkLower, "classical_pseudonym") {
+			return "Pseudonym"
+		}
+		if strings.Contains(benchmarkLower, "classical_credential") {
+			return "Credential"
+		}
+		if strings.Contains(benchmarkLower, "classical_signature") {
+			return "Signing"
+		}
+		if strings.Contains(benchmarkLower, "frost_grouppublickey") {
+			return "FROST Group Public Key"
+		}
+		if strings.Contains(benchmarkLower, "frost_keyshare") {
+			return "FROST Key Share"
+		}
+		if strings.Contains(benchmarkLower, "frost_commitmentlist_t2") {
+			return "FROST Commitment List (t=2)"
+		}
+		if strings.Contains(benchmarkLower, "frost_commitmentlist_t5") {
+			return "FROST Commitment List (t=5)"
+		}
+		if strings.Contains(benchmarkLower, "frost_commitment_withpseudonym") {
+			return "FROST Commitment + Pseudonym"
+		}
+		if strings.Contains(benchmarkLower, "frost_commitment_persigner") {
+			return "FROST Commitment (per signer)"
+		}
+		if strings.Contains(benchmarkLower, "frost_partialsig_withpseudonym") {
+			return "FROST Partial Sig + Pseudonym"
+		}
+		if strings.Contains(benchmarkLower, "frost_partialsig_persigner") {
+			return "FROST Partial Sig (per signer)"
+		}
+		if strings.Contains(benchmarkLower, "frost_aggregatesignature") {
+			return "FROST Aggregate Signature"
+		}
+	}
+
+	// General checks
+	if strings.Contains(benchmarkLower, "credential") {
+		return "Credential"
+	}
+	if strings.Contains(benchmarkLower, "pseudonym") {
+		if strings.Contains(benchmarkLower, "submission") {
+			return "Pseudonym Submission"
+		}
+		return "Pseudonym"
 	}
 	if strings.Contains(benchmarkLower, "submission") {
 		return "Submission"

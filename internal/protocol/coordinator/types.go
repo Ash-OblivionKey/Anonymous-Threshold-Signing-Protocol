@@ -95,6 +95,11 @@ type Session struct {
 
 	// FROSTMu protects all FROST round state above.
 	FROSTMu sync.Mutex
+
+	// RelayQueues stores pending MPC relay messages per recipient pseudonym key (string(48 bytes)).
+	RelayQueues map[string][]messages.MPCRelayMessage
+	// RelayMu protects RelayQueues.
+	RelayMu sync.Mutex
 }
 
 // SessionStatus represents the state of a session
@@ -103,7 +108,10 @@ type SessionStatus int
 const (
 	SessionStatusOpen      SessionStatus = iota // Accepting participants
 	SessionStatusReady                          // Ready to start (min participants reached)
-	SessionStatusRunning                        // MPC computation in progress
+	// Value 2 is intentionally skipped (blank) to preserve the numeric values
+	// of all subsequent constants. The FROST flow transitions directly from
+	// Ready → FROSTKeyDist; there is no "running" intermediate state.
+	_                                           // reserved (value 2; never set by coordinator)
 	SessionStatusFROSTKeyDist                   // distributing FROST key shares to signers
 	SessionStatusFROSTRound1                    // collecting Round 1 commitments
 	SessionStatusFROSTRound2                    // collecting Round 2 partial signatures
@@ -132,6 +140,16 @@ type Participant struct {
 	// Used by PrepareFROSTKeys to verify all t signers belong to the same signing group.
 	// Zero value means the credential carried no policy prefix (legacy credential).
 	SigningGroupID [32]byte
+
+	// KeyShareIndex is the policy-bound FROST signer index from the credential (DecodePolicyAttrs).
+	// Zero means legacy / no explicit index; non-zero must match coordinator-assigned order in PrepareFROSTKeys.
+	KeyShareIndex uint32
+
+	// AssignedFROSTIndex is the coordinator-assigned FROST signer index (1…t) set by
+	// PrepareFROSTKeys. It is used to authenticate Round 1 and Round 2 submissions:
+	// a commitment or partial signature at index i must come from the participant whose
+	// AssignedFROSTIndex is i. Zero means keys have not been distributed yet.
+	AssignedFROSTIndex uint16
 
 	// CallbackURL is an optional URL where results should be sent (for push-based delivery)
 	// If empty, participant must poll for results
@@ -180,12 +198,24 @@ type AdmissionResponse struct {
 // PROTOCOL FLOW TYPES
 // ============================================================================
 
-// ProtocolFlow represents the end-to-end protocol flow (admission + future FROST signing).
+// ProtocolFlow represents the end-to-end protocol flow (admission + FROST signing).
+//
+// # Single-session limitation
+//
+// ProtocolFlow holds exactly one active session via the Coordinator pointer.
+// Calling InitializeSessionWithDeadline while a session is still active returns
+// an error — the coordinator is not multi-session capable.
+//
+// This is an intentional constraint for the research prototype: supporting
+// concurrent sessions would require a session registry (map[sessionID]*Session)
+// with appropriate locking, which is deferred.  Operators who need concurrent
+// signing ceremonies must run separate coordinator instances.
 type ProtocolFlow struct {
 	Coordinator *Session
 
-	// Issuer key pair (for ZK proof verification; only public keys needed on coordinator)
-	IssuerKeyPair *classical.PSKeyPair
+	// Issuer verification keys (Path-B preferred). Accepted types:
+	//   *classical.PSKeyPair2Public, *classical.PSKeyPair2, *classical.PSKeyPair (legacy)
+	IssuerKeyPair interface{}
 
 	// Revocation list used for admission checks (optional)
 	RevocationList *credential.RevocationList

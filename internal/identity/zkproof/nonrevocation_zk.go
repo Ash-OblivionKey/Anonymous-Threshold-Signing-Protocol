@@ -8,8 +8,8 @@
 // To build without ZK-SNARK support (faster builds), use:
 //   go build -tags no_zk_snark ./...
 //
-// Without this tag, non-revocation proofs will return errors indicating
-// that ZK-SNARK support is not compiled in.
+// With `-tags no_zk_snark`, stub implementations in nonrevocation_zk_stub.go are
+// used instead; prove/verify return errors until you rebuild without that tag.
 package zkproof
 
 import (
@@ -38,14 +38,14 @@ var (
 )
 
 type nonRevocationCircuitClassical struct {
-	KeyCommitment [48]uints.U8 `gnark:",public"`
+	SecretKey  [32]uints.U8 `gnark:",public"`
 	EpochSalt     [32]uints.U8 `gnark:",public"`
 	MerkleRoot    [32]uints.U8 `gnark:",public"`
 	Siblings      [smtDepth][32]uints.U8
 }
 
 func (c *nonRevocationCircuitClassical) Define(api frontend.API) error {
-	return defineNonRevocationCircuit(api, c.KeyCommitment[:], c.EpochSalt[:], c.MerkleRoot[:], c.Siblings)
+	return defineNonRevocationCircuit(api, c.SecretKey[:], c.EpochSalt[:], c.MerkleRoot[:], c.Siblings)
 }
 
 type nonRevocationKeys struct {
@@ -83,7 +83,7 @@ func getNonRevocationKeysClassical() (nonRevocationKeys, error) {
 	return keys, nil
 }
 
-func defineNonRevocationCircuit(api frontend.API, keyCommitment []uints.U8, epochSalt []uints.U8, merkleRoot []uints.U8, siblings [smtDepth][32]uints.U8) error {
+func defineNonRevocationCircuit(api frontend.API, secretKey []uints.U8, epochSalt []uints.U8, merkleRoot []uints.U8, siblings [smtDepth][32]uints.U8) error {
 	bapi, err := uints.NewBytes(api)
 	if err != nil {
 		return fmt.Errorf("init bytes api: %w", err)
@@ -93,8 +93,8 @@ func defineNonRevocationCircuit(api frontend.API, keyCommitment []uints.U8, epoc
 	if err != nil {
 		return fmt.Errorf("init sha256: %w", err)
 	}
-	input := make([]uints.U8, 0, len(keyCommitment)+len(epochSalt)+len(revocationDSTBytes))
-	input = append(input, keyCommitment...)
+	input := make([]uints.U8, 0, len(secretKey)+len(epochSalt)+len(revocationDSTBytes))
+	input = append(input, secretKey...)
 	input = append(input, epochSalt...)
 	input = append(input, uints.NewU8Array(revocationDSTBytes)...)
 	hasher.Write(input)
@@ -177,16 +177,16 @@ func fillU8Siblings(dst *[smtDepth][32]uints.U8, siblings [][32]byte) error {
 	return nil
 }
 
-func proveNonRevocationClassical(keyCommitment []byte, salt [32]byte, root [32]byte, siblings [][32]byte) ([]byte, error) {
-	if len(keyCommitment) != 48 {
-		return nil, fmt.Errorf("invalid key commitment length: %d", len(keyCommitment))
+func proveNonRevocationClassical(secretKey []byte, salt [32]byte, root [32]byte, siblings [][32]byte) ([]byte, error) {
+	if len(secretKey) != 32 {
+		return nil, fmt.Errorf("invalid secret key length: %d", len(secretKey))
 	}
 	keys, err := getNonRevocationKeysClassical()
 	if err != nil {
 		return nil, err
 	}
 	var assignment nonRevocationCircuitClassical
-	if err := fillU8Array(assignment.KeyCommitment[:], keyCommitment); err != nil {
+	if err := fillU8Array(assignment.SecretKey[:], secretKey); err != nil {
 		return nil, err
 	}
 	if err := fillU8Array(assignment.EpochSalt[:], salt[:]); err != nil {
@@ -210,16 +210,16 @@ func proveNonRevocationClassical(keyCommitment []byte, salt [32]byte, root [32]b
 	return serializeGroth16Proof(proof)
 }
 
-func verifyNonRevocationClassical(proofBytes []byte, keyCommitment []byte, salt [32]byte, root [32]byte) (bool, error) {
-	if len(keyCommitment) != 48 {
-		return false, fmt.Errorf("invalid key commitment length: %d", len(keyCommitment))
+func verifyNonRevocationClassical(proofBytes []byte, secretKey []byte, salt [32]byte, root [32]byte) (bool, error) {
+	if len(secretKey) != 32 {
+		return false, fmt.Errorf("invalid secret key length: %d", len(secretKey))
 	}
 	keys, err := getNonRevocationKeysClassical()
 	if err != nil {
 		return false, err
 	}
 	var assignment nonRevocationCircuitClassical
-	if err := fillU8Array(assignment.KeyCommitment[:], keyCommitment); err != nil {
+	if err := fillU8Array(assignment.SecretKey[:], secretKey); err != nil {
 		return false, err
 	}
 	if err := fillU8Array(assignment.EpochSalt[:], salt[:]); err != nil {

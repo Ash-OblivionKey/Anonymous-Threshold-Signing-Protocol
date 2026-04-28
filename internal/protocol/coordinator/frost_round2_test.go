@@ -95,8 +95,8 @@ func TestFinalizeDistributedFROSTSigning(t *testing.T) {
 	var kb1, kb2 [48]byte
 	kb1[0] = 1
 	kb2[0] = 2
-	_ = s.AddParticipant(kb1, &Participant{PseudonymBytes: kb1})
-	_ = s.AddParticipant(kb2, &Participant{PseudonymBytes: kb2})
+	_ = s.AddParticipant(kb1, &Participant{PseudonymBytes: kb1, AssignedFROSTIndex: ps1.Index})
+	_ = s.AddParticipant(kb2, &Participant{PseudonymBytes: kb2, AssignedFROSTIndex: ps2.Index})
 
 	if err := FinalizeDistributedFROSTSigning(s); err != nil {
 		t.Fatalf("FinalizeDistributedFROSTSigning: %v", err)
@@ -150,6 +150,12 @@ func TestPartialSigHTTP(t *testing.T) {
 	}
 	comms := []messages.FROSTCommitment{wireComm(list[0]), wireComm(list[1])}
 
+	// Assign pseudonym bytes to each signer. kb1/kb2 are distinct 48-byte keys;
+	// AssignedFROSTIndex ties each pseudonym to a specific FROST signer index.
+	var kb1, kb2 [48]byte
+	kb1[0] = 0xAA
+	kb2[0] = 0xBB
+
 	s.FROSTMu.Lock()
 	s.FROSTGroupPK = gpkWire
 	s.FROSTMessageToSign = append([]byte(nil), sessionID...)
@@ -158,12 +164,14 @@ func TestPartialSigHTTP(t *testing.T) {
 	s.FROSTMu.Unlock()
 	s.ParticipantMutex.Lock()
 	s.Status = SessionStatusFROSTRound2
+	s.Participants[string(kb1[:])] = &Participant{PseudonymBytes: kb1, AssignedFROSTIndex: ps1.Index}
+	s.Participants[string(kb2[:])] = &Participant{PseudonymBytes: kb2, AssignedFROSTIndex: ps2.Index}
 	s.ParticipantMutex.Unlock()
 
 	h := NewMessageHandlers(flow)
 
-	p1 := &messages.FROSTPartialSig{SessionID: sessionID, Index: ps1.Index, ZI: z1}
-	p2 := &messages.FROSTPartialSig{SessionID: sessionID, Index: ps2.Index, ZI: z2}
+	p1 := &messages.FROSTPartialSig{SessionID: sessionID, Index: ps1.Index, ZI: z1, PseudonymBytes: kb1[:]}
+	p2 := &messages.FROSTPartialSig{SessionID: sessionID, Index: ps2.Index, ZI: z2, PseudonymBytes: kb2[:]}
 	b1, _ := messages.SerializeFROSTPartialSig(p1)
 	b2, _ := messages.SerializeFROSTPartialSig(p2)
 

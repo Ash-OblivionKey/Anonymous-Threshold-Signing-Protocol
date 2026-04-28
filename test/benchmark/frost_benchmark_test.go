@@ -8,7 +8,6 @@ import (
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol/coordinator"
 	"tsig/internal/protocol/frost"
@@ -111,9 +110,9 @@ func BenchmarkEndToEndDistributed(b *testing.B) {
 		threshold := threshold
 		b.Run(fmt.Sprintf("t=%d", threshold), func(b *testing.B) {
 			// Setup: one issuer key pair reused across iterations (keygen not under test).
-			issuerKP, err := classical.GeneratePSKeyPair()
+			issuerKP, err := classical.GeneratePSKeyPair2()
 			if err != nil {
-				b.Fatalf("GeneratePSKeyPair: %v", err)
+				b.Fatalf("GeneratePSKeyPair2: %v", err)
 			}
 
 			b.ResetTimer()
@@ -122,7 +121,7 @@ func BenchmarkEndToEndDistributed(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				// ---- Fresh session ----
 				sessionID := []byte(fmt.Sprintf("bench-e2e-t%d-iter%d", threshold, i))
-				flow := coordinator.NewProtocolFlow(issuerKP)
+				flow := coordinator.NewProtocolFlow(issuerKP.Public())
 				if err := flow.InitializeSession(sessionID, threshold, threshold+2, "FROST-dist"); err != nil {
 					b.Fatalf("InitializeSession: %v", err)
 				}
@@ -130,53 +129,42 @@ func BenchmarkEndToEndDistributed(b *testing.B) {
 
 				// ---- Admission: t signers each issue a credential + ZK proof + submit ----
 				for s := 0; s < threshold; s++ {
-					cred, err := credential.IssueCredential(issuerKP,
-						[]byte(fmt.Sprintf("bench-user-%d-%d-%d", threshold, i, s)),
-						[]byte("authorized"),
-						time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
+					attributes := []byte("authorized")
+					expiry := time.Now().Add(365 * 24 * time.Hour).Unix()
+					var sk [32]byte
+					if _, err := rand.Read(sk[:]); err != nil {
+						b.Fatalf("rand.Read secret key: %v", err)
+					}
+					issueReq, err := credential.IssueCredentialRequest(sk, attributes, expiry, 0, [32]byte{})
 					if err != nil {
-						b.Fatalf("IssueCredential: %v", err)
+						b.Fatalf("IssueCredentialRequest: %v", err)
+					}
+					issueSig, err := credential.IssueCredentialSign(issuerKP, issueReq)
+					if err != nil {
+						b.Fatalf("IssueCredentialSign: %v", err)
+					}
+					cred, err := credential.IssueCredentialFinalize(sk, issueSig, issuerKP.Public(), issueReq.Attributes, issueReq.ExpiryTime)
+					if err != nil {
+						b.Fatalf("IssueCredentialFinalize: %v", err)
 					}
 
-					_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+					zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 					if err != nil {
-						b.Fatalf("DerivePseudonym: %v", err)
+						b.Fatalf("GenerateAdmissionBundle: %v", err)
 					}
 					var pidBytes [48]byte
-					pidB, err := classical.G1ToBytes(derivData.Pseudonym)
+					pidB, err := classical.G1ToBytes(pid)
 					if err != nil {
 						b.Fatalf("G1ToBytes: %v", err)
 					}
 					copy(pidBytes[:], pidB[:48])
 
-					credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("GenerateCredProof: %v", err)
-					}
-					derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("GenerateDerivProof: %v", err)
-					}
-					uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-					if err != nil {
-						b.Fatalf("GenerateUniqueProof: %v", err)
-					}
-					nonRev, err := zkproof.GenerateNonRevProof(cred, nil)
-					if err != nil {
-						b.Fatalf("GenerateNonRevProof: %v", err)
-					}
-					zkProof := &zkproof.ZKProof{
-						CredProof:   *credProof,
-						DerivProof:  *derivProof,
-						UniqueProof: *uniqueProof,
-						NonRevProof: nonRev,
-					}
 					zkBytes, err := messages.SerializeZKProof(zkProof)
 					if err != nil {
 						b.Fatalf("SerializeZKProof: %v", err)
 					}
 					sub := &messages.PseudonymSubmission{
-						Pseudonym:      derivData.Pseudonym,
+						Pseudonym:      pid,
 						PseudonymBytes: pidBytes,
 						SessionID:      sessionID,
 						Attributes:     cred.Attributes,

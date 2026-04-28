@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"testing"
 	"time"
@@ -12,16 +13,37 @@ import (
 	"tsig/internal/protocol"
 )
 
+func issuePathBCredentialForIntegration(t *testing.T, issuerKP2 *classical.PSKeyPair2, attrs []byte, expiry int64) *credential.Credential {
+	t.Helper()
+	var sk [32]byte
+	if _, err := rand.Read(sk[:]); err != nil {
+		t.Fatalf("secret generation failed: %v", err)
+	}
+	req, err := credential.IssueCredentialRequest(sk, attrs, expiry, 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		t.Fatalf("IssueCredentialFinalize: %v", err)
+	}
+	return cred
+}
+
 // TestHandlePseudonymSubmission tests handling pseudonym submission
 func TestHandlePseudonymSubmission(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Initialize session
 	sessionID := []byte("test_session_123")
@@ -35,46 +57,20 @@ func TestHandlePseudonymSubmission(t *testing.T) {
 
 	// Create a pseudonym submission with proper ZK proof
 	// Issue credential for test participant
-	userID := []byte("test_user_handlers")
 	attributes := []byte("authorized")
 	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix()
-	cred, err := credential.IssueCredential(issuerKeyPair, userID, attributes, expiryTime, 0, [32]byte{})
+	cred := issuePathBCredentialForIntegration(t, issuerKeyPair, attributes, expiryTime)
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
+		t.Fatalf("Failed to generate admission bundle: %v", err)
 	}
 
-	secretKey := cred.SecretKey
-	_, derivData, err := pseudonym.DerivePseudonym(secretKey, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to derive pseudonym: %v", err)
-	}
-
-	pseudonymBytes, err := classical.G1ToBytes(derivData.Pseudonym)
+	pseudonymBytes, err := classical.G1ToBytes(pid)
 	if err != nil {
 		t.Fatalf("Failed to convert G1 to bytes: %v", err)
 	}
 	var pidBytesArray [48]byte
 	copy(pidBytesArray[:], pseudonymBytes[:48])
-
-	// Generate ZK proofs
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate cred proof: %v", err)
-	}
-	derivProof, err := zkproof.GenerateDerivProof(secretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate deriv proof: %v", err)
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(secretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		t.Fatalf("Failed to generate unique proof: %v", err)
-	}
-
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-	}
 
 	zkProofBytes, err := protocol.SerializeZKProof(zkProof)
 	if err != nil {
@@ -82,7 +78,7 @@ func TestHandlePseudonymSubmission(t *testing.T) {
 	}
 
 	sub := &protocol.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytesArray,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,
@@ -135,13 +131,13 @@ func TestHandlePseudonymSubmission(t *testing.T) {
 // TestHandleInputSubmission tests handling input submission
 func TestHandleInputSubmission(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Initialize session
 	sessionID := []byte("test_session_456")
@@ -153,10 +149,7 @@ func TestHandleInputSubmission(t *testing.T) {
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)
 
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte("input_handler_user"), []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("Failed to issue credential: %v", err)
-	}
+	cred := issuePathBCredentialForIntegration(t, issuerKeyPair, []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix())
 	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
 	if err != nil {
 		t.Fatalf("Failed to derive pseudonym: %v", err)
@@ -215,13 +208,13 @@ func TestHandleInputSubmission(t *testing.T) {
 // TestHandleSessionAnnouncement tests handling session announcement
 func TestHandleSessionAnnouncement(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)
@@ -284,13 +277,13 @@ func TestHandleSessionAnnouncement(t *testing.T) {
 // TestHandleCredentialRequest tests handling credential request
 func TestHandleCredentialRequest(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)
@@ -345,13 +338,13 @@ func TestHandleCredentialRequest(t *testing.T) {
 // TestRegisterAllHandlers tests registering all handlers
 func TestRegisterAllHandlers(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)
@@ -375,13 +368,13 @@ func TestRegisterAllHandlers(t *testing.T) {
 // TestHandleInvalidMessage tests handling invalid messages
 func TestHandleInvalidMessage(t *testing.T) {
 	// Generate issuer key pair
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+	issuerKeyPair, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("Failed to generate issuer key pair: %v", err)
 	}
 
 	// Create protocol flow
-	flow := protocol.NewProtocolFlow(issuerKeyPair)
+	flow := protocol.NewProtocolFlow(issuerKeyPair.Public())
 
 	// Create handlers
 	handlers := protocol.NewMessageHandlers(flow)

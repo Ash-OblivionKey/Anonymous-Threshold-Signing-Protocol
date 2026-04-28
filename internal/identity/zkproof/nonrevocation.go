@@ -2,9 +2,6 @@ package zkproof
 
 import (
 	"errors"
-	"fmt"
-
-	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
 )
 
@@ -20,14 +17,7 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 		return nil, errors.New("credential cannot be nil")
 	}
 
-	// Derive K = k·G locally — do NOT write back to cred (no side effects).
-	secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
-	if err != nil {
-		return nil, fmt.Errorf("invalid credential secret key: %w", err)
-	}
-	keyCommitment := classical.ScalarMult(secretScalar, classical.G1Generator())
-
-	baseRevocationID, err := credential.ComputeRevocationIDFromKeyCommitment(keyCommitment)
+	baseRevocationID, err := credential.ComputeRevocationIDFromSecret(cred.SecretKey)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +32,7 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 	}
 
 	salt := revocationList.EpochSalt()
-	revocationID, err := credential.ComputeRevocationIDFromKeyCommitmentWithSalt(keyCommitment, salt)
+	revocationID, err := credential.ComputeRevocationIDFromSecretWithSalt(cred.SecretKey, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -52,14 +42,7 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 	}
 	root := revocationList.SparseMerkleRoot()
 
-	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
-	if err != nil {
-		return nil, err
-	}
-	if len(keyCommitmentBytes) < 48 {
-		return nil, errors.New("key commitment serialization failed")
-	}
-	zkProof, err := proveNonRevocationClassical(keyCommitmentBytes[:48], salt, root, proof.Siblings)
+	zkProof, err := proveNonRevocationClassical(cred.SecretKey[:], salt, root, proof.Siblings)
 	if err != nil {
 		return nil, err
 	}
@@ -72,34 +55,26 @@ func GenerateNonRevProof(cred *credential.Credential, revocationList *credential
 }
 
 // VerifyNonRevProof verifies a non-revocation proof against the revocation list.
-func VerifyNonRevProof(proof *NonRevProof, keyCommitment *classical.G1, revocationList *credential.RevocationList) (bool, error) {
+func VerifyNonRevProof(proof *NonRevProof, secretKey [32]byte, revocationList *credential.RevocationList) (bool, error) {
 	if proof == nil {
 		return false, errors.New("non-revocation proof is nil")
 	}
 	if revocationList == nil {
 		return false, errors.New("revocation list is nil")
 	}
-	if proof.EpochSalt != revocationList.EpochSalt() {
-		return false, errors.New("revocation salt mismatch")
-	}
 	if len(proof.ZKProof) == 0 {
 		return false, errors.New("missing non-revocation proof payload")
 	}
-	if keyCommitment == nil {
-		return false, errors.New("key commitment is nil")
+	// Read salt and root under a single lock to avoid a TOCTOU race between
+	// separate EpochSalt() and SparseMerkleRoot() calls on a live revocation list.
+	salt, root := revocationList.SaltAndRoot()
+	if salt != proof.EpochSalt {
+		return false, errors.New("revocation salt mismatch")
 	}
-	root := revocationList.SparseMerkleRoot()
 	if root != proof.MerkleRoot {
 		return false, errors.New("revocation root mismatch")
 	}
-	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
-	if err != nil {
-		return false, err
-	}
-	if len(keyCommitmentBytes) < 48 {
-		return false, errors.New("key commitment serialization failed")
-	}
-	valid, err := verifyNonRevocationClassical(proof.ZKProof, keyCommitmentBytes[:48], proof.EpochSalt, proof.MerkleRoot)
+	valid, err := verifyNonRevocationClassical(proof.ZKProof, secretKey[:], proof.EpochSalt, proof.MerkleRoot)
 	if err != nil {
 		return false, err
 	}

@@ -124,8 +124,8 @@ benchmark-safe:
 	@echo "WARNING: BenchmarkProtocolFlowWithParticipants scales to 100 signers; trim e2e_benchmark_test.go if needed."
 	@echo ""
 	@echo "Press Ctrl+C to cancel, or wait 5 seconds to continue..."
-	@timeout /t 5 /nobreak >nul 2>&1 || sleep 5 || true
-	@set GOMAXPROCS=4 && go run -tags run_benchmarks ./scripts/run-benchmarks 5s 20
+	@sleep 5
+	@GOMAXPROCS=4 go run -tags run_benchmarks ./scripts/run-benchmarks 5s 20
 
 all-safe: check test benchmark-safe results
 	@echo ""
@@ -155,7 +155,7 @@ deps:
 
 test-coverage:
 	@echo "Running tests with coverage (same scope as make test)..."
-	@go test -cover ./test/...
+	@TSIG_GROTH16_KEYS_DIR=test/testdata/groth16_nonrevocation go test -count=1 -p 1 -cover ./test/...
 
 build:
 	@echo "Building binaries (with ZK-SNARK support - may be slow)..."
@@ -175,7 +175,7 @@ build-fast:
 
 clean:
 	@echo "Cleaning build artifacts..."
-	@-rm -rf bin/ 2>/dev/null || if exist bin rmdir /s /q bin 2>nul || true
+	@rm -rf bin/ 2>/dev/null || true
 	@go clean
 
 fmt:

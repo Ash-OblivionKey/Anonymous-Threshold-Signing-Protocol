@@ -10,21 +10,27 @@ import (
 
 // SerializeCredentialForSize serializes a classical credential with canonical base64 encoding.
 // This is intended for size measurements and avoids dropping curve points during JSON marshaling.
+//
+// Migration note (Path B):
+//   - Credential no longer persists KeyCommitment.
+//   - For backward-compatible size fixtures, this serializer still emits
+//     `key_commitment`, derived on the fly from SecretKey.
 func SerializeCredentialForSize(cred *Credential) ([]byte, error) {
 	if cred == nil {
 		return nil, errors.New("credential cannot be nil")
 	}
-	if cred.KeyCommitment == nil {
-		return nil, errors.New("credential key commitment is nil")
-	}
 	if cred.Signature.Sigma1 == nil || cred.Signature.Sigma2 == nil {
 		return nil, errors.New("credential signature is incomplete")
 	}
-	if cred.PublicParams.IssuerPublicX == nil || cred.PublicParams.IssuerPublicY == nil {
+	if cred.PublicParams.IssuerPublicX == nil {
 		return nil, errors.New("credential issuer public key is nil")
 	}
 
-	keyCommitmentBytes, err := classical.G1ToBytes(cred.KeyCommitment)
+	keyCommitment, err := DeriveKeyCommitmentFromSecret(cred.SecretKey)
+	if err != nil {
+		return nil, err
+	}
+	keyCommitmentBytes, err := classical.G1ToBytes(keyCommitment)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +46,17 @@ func SerializeCredentialForSize(cred *Credential) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	issuerPKYBytes, err := classical.G2ToBytes(cred.PublicParams.IssuerPublicY)
+	var issuerPKYBytes []byte
+	switch {
+	case cred.PublicParams.IssuerPublicY2 != nil:
+		issuerPKYBytes, err = classical.G2ToBytes(cred.PublicParams.IssuerPublicY2)
+	case cred.PublicParams.IssuerPublicY1 != nil:
+		issuerPKYBytes, err = classical.G2ToBytes(cred.PublicParams.IssuerPublicY1)
+	case cred.PublicParams.IssuerPublicY != nil:
+		issuerPKYBytes, err = classical.G2ToBytes(cred.PublicParams.IssuerPublicY)
+	default:
+		err = errors.New("credential issuer public Y/Y1/Y2 is nil")
+	}
 	if err != nil {
 		return nil, err
 	}
