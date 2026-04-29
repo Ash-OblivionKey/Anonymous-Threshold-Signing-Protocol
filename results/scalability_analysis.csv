@@ -1,0 +1,21 @@
+# Generated:,2026-04-27T08:54:39Z
+# Description:,Scalability analysis with varying participant counts
+# Go Version:,go1.26.2
+# OS/Arch:,linux/amd64
+# CPU:,Intel(R) Xeon(R) W-2175 CPU @ 2.50GHz
+# GOMAXPROCS:,28
+# Git Commit:,778bccb8e45ed9a51318277fdad1b1bcc6342590
+# circl:,v1.3.9
+# Bench Benchtime:,5s
+# Bench Count:,50
+# Benchmark Matrix:,Credential issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-end identity flow; Admission scaling (protocol flow); Security benchmarks.
+
+# Note_Variant:,"When plotting vs Participants, group by Variant (sum / average / product / Memory / ProtocolFlow). Same n can appear for different operations — do not merge without grouping."
+# Note_CPU_Cycles:,CPU_Cycles_est = Mean_Time_ms × GHz × 1e6 (nominal clock). Zero when GHz unavailable.
+Benchmark,Operation,Mode,Variant,Participants,Mean_Time_ms,StdDev_ms,CoefficientOfVariation,CI95_Lower_ms,CI95_Upper_ms,Throughput_ops_per_sec,CPU_Cycles_est,Size_bytes,Mean_allocs_per_op,Sample_Size,Outlier_Count,Outlier_Percentage
+BenchmarkProtocolFlowWithParticipants/Participants_2,Protocol Flow,Both,ProtocolFlow,2,33.6087,0.2704,0.0080,33.5337,33.6836,29.7542,84021625.70,110792,1206.58,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_5,Protocol Flow,Both,ProtocolFlow,5,82.6385,1.1390,0.0138,82.3228,82.9542,12.1009,206596267.65,274683,2984.32,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_10,Protocol Flow,Both,ProtocolFlow,10,169.6716,8.5694,0.0505,167.2963,172.0469,5.8937,424179022.60,549066,5950.74,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_20,Protocol Flow,Both,ProtocolFlow,20,367.6931,28.1196,0.0765,359.8987,375.4874,2.7197,919232640.20,1098655,11878.18,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_50,Protocol Flow,Both,ProtocolFlow,50,970.4427,6.8186,0.0070,968.5527,972.3327,1.0305,2426106687.20,2750369,29655.12,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_100,Protocol Flow,Both,ProtocolFlow,100,1941.11,14.3277,0.0074,1937.14,1945.08,0.5152,4852783330.05,5499450,59269.04,2500,,

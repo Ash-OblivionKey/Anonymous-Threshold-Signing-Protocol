@@ -48,13 +48,11 @@ dev/
 liboqs/
 liboqs-*/
 
-# Results and data (generated) — keep directory only; regenerate with make test/benchmark/results
+# Results and data (generated)
 benchmark_results/
-results/*
-!results/.gitkeep
+# Keep results tracked (CSV/TXT/JSON artifacts are uploaded)
+results/benchmarks/
 data/
-*.csv
-*.json
 !go.sum
 !go.mod
 

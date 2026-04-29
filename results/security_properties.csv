@@ -1,0 +1,19 @@
+# Generated:,2026-04-27T08:54:39Z
+# Description:,Security properties and metrics
+# Go Version:,go1.26.2
+# OS/Arch:,linux/amd64
+# CPU:,Intel(R) Xeon(R) W-2175 CPU @ 2.50GHz
+# GOMAXPROCS:,28
+# Git Commit:,778bccb8e45ed9a51318277fdad1b1bcc6342590
+# circl:,v1.3.9
+# Bench Benchtime:,5s
+# Bench Count:,50
+# Benchmark Matrix:,Credential issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-end identity flow; Admission scaling (protocol flow); Security benchmarks.
+
+# Note_Soundness:,"Empirical upper bound from finite trials. Theoretical soundness ≤2^-128 is a protocol property, not verifiable with finite tests. Value = 1/N indicates statistical bound from 0 failures in N trials."
+# Note_Unlinkability:,"Pseudonym encoding length (bytes), not measured entropy. Entropy is a theoretical property derived from PRF/hash-to-curve assumptions (RFC 9380)."
+# Note_Completeness:,Empirical acceptance rate from valid proof tests. 100% indicates all valid proofs were accepted in testing.
+Security_Property,Mode,Metric,Value,Target,Status
+Completeness,Classical,Acceptance Rate (%),100.0000,100%,PASS
+Soundness,Classical,Empirical Upper Bound,1.0000,Observed error rate from 25785 trials (25785 failures),FAIL
+Unlinkability,Classical,Pseudonym Encoding Length (bytes),48.0000,≥16 bytes (theoretical min-entropy ≥128 bits from PRF assumptions),PASS

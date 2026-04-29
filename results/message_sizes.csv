@@ -1,0 +1,34 @@
+# Generated:,2026-04-27T08:54:39Z
+# Description:,Message and object sizes for cryptographic operations
+# Go Version:,go1.26.2
+# OS/Arch:,linux/amd64
+# CPU:,Intel(R) Xeon(R) W-2175 CPU @ 2.50GHz
+# GOMAXPROCS:,28
+# Git Commit:,778bccb8e45ed9a51318277fdad1b1bcc6342590
+# circl:,v1.3.9
+# Bench Benchtime:,5s
+# Bench Count:,50
+# Benchmark Matrix:,Credential issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-end identity flow; Admission scaling (protocol flow); Security benchmarks.
+
+# Size Accounting:,"Sizes include cryptographic objects (signatures, proofs, commitments, pseudonyms, credentials) but exclude transport framing, headers, and protocol overhead."
+# Measurement Method:,"Sizes measured via Go benchmark's B/op metric, representing serialized byte size of cryptographic objects."
+# Literature_Comparison:,'Signing' entries show signature-only sizes for fair comparison with literature (Classical: 96 bytes PS signature). 'Credential' entries show full credential structures including metadata.
+# ZK_Bundle_Overhead_Classical:,ZK Proof (Total) = (π_cred + π_deriv) + 48-byte overhead (JSON envelope + zero-valued unique_proof field). SerializeZKProof always emits all three proof keys; π_unique is zero-valued in production bundles (architecture.md §4.4). A reference-only 'Classical_ZKProof_Unique_ref' row is kept for literature comparison.
+Message_Type,Mode,Size_bytes,Sample_Size,Notes
+FROST Commitment List (t=2),Both,387,2500,
+FROST Key Share,Both,127,2500,
+FROST Group Public Key,Both,155,2500,
+FROST Commitment List (t=5),Both,882,2500,
+FROST Partial Sig + Pseudonym,Both,189,2500,
+FROST Commitment + Pseudonym,Both,249,2500,
+FROST Aggregate Signature,Both,64,2500,
+FROST Commitment (per signer),Both,164,2500,
+FROST Partial Sig (per signer),Both,104,2500,
+Credential,Classical,1002,2500,Full credential (includes metadata)
+Pseudonym Submission,Classical,2100,2500,Complete submission message
+Pseudonym,Classical,48,2500,
+Signing,Classical,96,2500,Signature-only (for literature comparison)
+ZK Proof (π_cred),Classical,1139,2500,
+ZK Proof (π_deriv),Classical,143,2500,
+ZK Proof (π_unique),Classical,143,2500,
+ZK Proof (Total),Classical,1330,2500,ZK bundle (π_cred + π_deriv); cred+deriv sum = 1282 B; +48-byte envelope+zero-unique overhead

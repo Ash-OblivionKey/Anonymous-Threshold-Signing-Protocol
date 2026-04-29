@@ -1,0 +1,47 @@
+# Generated:,2026-04-27T08:54:39Z
+# Description:,Performance metrics for cryptographic operations
+# Go Version:,go1.26.2
+# OS/Arch:,linux/amd64
+# CPU:,Intel(R) Xeon(R) W-2175 CPU @ 2.50GHz
+# GOMAXPROCS:,28
+# Git Commit:,778bccb8e45ed9a51318277fdad1b1bcc6342590
+# circl:,v1.3.9
+# Bench Benchtime:,5s
+# Bench Count:,50
+# Benchmark Matrix:,Credential issuance/verify; Pseudonym derivation; ZK proof gen/verify; Message sizes; End-to-end identity flow; Admission scaling (protocol flow); Security benchmarks.
+
+# Note_Scope:,"Excludes synthetic security summary rows. MessageSize/* rows are serialization microbenches (often sub-ms means); interpret throughput as serialize ops/sec, not network or protocol round-trip. For object sizes in bytes, use message_sizes.csv."
+# Note_CPU_Cycles:,CPU_Cycles_est = Mean_Time_ms × GHz × 1e6 (nominal clock speed from CPU header). Zero when GHz is unavailable.
+Benchmark,Category,Operation,Mode,Variant,Participants,Mean_Time_ms,StdDev_ms,CoefficientOfVariation,CI95_Lower_ms,CI95_Upper_ms,Throughput_ops_per_sec,CPU_Cycles_est,Size_bytes,Mean_allocs_per_op,Sample_Size,Outlier_Count,Outlier_Percentage
+BenchmarkCredentialIssuancePathB,Cryptographic Primitives,Credential Issuance,Classical,Credential Issuance,,8.2775,0.1068,0.0129,8.2479,8.3071,120.8089,20693843.45,14049,161.0000,2500,2,0.0800
+BenchmarkCredentialVerificationPathB,Cryptographic Primitives,Credential Verification,Classical,Credential Verification,,5.8284,0.0456,0.0078,5.8158,5.8411,171.5723,14571119.35,7520,51.0000,2500,,
+BenchmarkPSKeyGen,Cryptographic Primitives,Key Generation,Both,Key Generation,,3.1497,0.0954,0.0303,3.1233,3.1762,317.4862,7874356.80,2548,26.0000,2500,3,0.1200
+BenchmarkPseudonymDerivationClassical,Cryptographic Primitives,Pseudonym Derivation,Classical,Pseudonym Derivation,,0.6214,0.0058,0.0093,0.6198,0.6230,1609.38,1553397.30,2167,41.5800,2500,,
+BenchmarkSybilResistance,Cryptographic Primitives,Sybil Resistance,Both,Sybil Resistance,,1.2450,0.0097,0.0078,1.2423,1.2477,803.2285,3112439.40,4325,82.0000,2500,,
+BenchmarkEndToEndFlowClassical,End-to-End Protocol,End-to-End Flow,Classical,End-to-End Flow,,6.5185,0.0582,0.0089,6.5023,6.5346,153.4102,16296183.00,17287,246.0000,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_20,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,20,367.6931,28.1196,0.0765,359.8987,375.4874,2.7197,919232640.20,1098655,11878.18,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_5,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,5,82.6385,1.1390,0.0138,82.3228,82.9542,12.1009,206596267.65,274683,2984.32,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_2,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,2,33.6087,0.2704,0.0080,33.5337,33.6836,29.7542,84021625.70,110792,1206.58,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_100,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,100,1941.11,14.3277,0.0074,1937.14,1945.08,0.5152,4852783330.05,5499450,59269.04,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_10,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,10,169.6716,8.5694,0.0505,167.2963,172.0469,5.8937,424179022.60,549066,5950.74,2500,,
+BenchmarkProtocolFlowWithParticipants/Participants_50,End-to-End Protocol,Protocol Flow,Both,ProtocolFlow,50,970.4427,6.8186,0.0070,968.5527,972.3327,1.0305,2426106687.20,2750369,29655.12,2500,,
+BenchmarkMessageSizes/FROST_GroupPublicKey,Message Sizes,Message Size,Both,FROST_GroupPublicKey,,3.35e-07,1.19e-08,0.0354,3.32e-07,3.39e-07,2983008781.98,0.8381,155,,2500,,
+BenchmarkMessageSizes/FROST_CommitmentList_t2,Message Sizes,Message Size,Both,FROST_CommitmentList_t2,,3.40e-07,1.12e-08,0.0329,3.36e-07,3.43e-07,2945317240.12,0.8488,387,,2500,,
+BenchmarkMessageSizes/FROST_CommitmentList_t5,Message Sizes,Message Size,Both,FROST_CommitmentList_t5,,6.68e-07,1.31e-08,0.0196,6.65e-07,6.72e-07,1496253381.53,1.6708,882,,2500,,
+BenchmarkMessageSizes/FROST_KeyShare,Message Sizes,Message Size,Both,FROST_KeyShare,,3.39e-07,1.18e-08,0.0349,3.36e-07,3.42e-07,2951036403.99,0.8472,127,,2500,,
+BenchmarkMessageSizes/Classical_Credential,Message Sizes,Message Size,Classical,Classical_Credential,,6.67e-07,1.46e-08,0.0219,6.63e-07,6.71e-07,1499236888.42,1.6675,1002,,2500,,
+BenchmarkMessageSizes/FROST_Commitment_WithPseudonym,Message Sizes,Pseudonym Derivation,Both,FROST_Commitment_WithPseudonym,,3.38e-07,1.11e-08,0.0330,3.35e-07,3.41e-07,2959157705.35,0.8448,249,,2500,,
+BenchmarkMessageSizes/FROST_PartialSig_WithPseudonym,Message Sizes,Pseudonym Derivation,Both,FROST_PartialSig_WithPseudonym,,3.40e-07,1.19e-08,0.0351,3.36e-07,3.43e-07,2945490748.21,0.8488,189,,2500,,
+BenchmarkMessageSizes/Classical_PseudonymSubmission,Message Sizes,Pseudonym Derivation,Classical,Classical_PseudonymSubmission,,3.37e-07,1.11e-08,0.0329,3.33e-07,3.40e-07,2971644567.54,0.8413,2100,,2500,,
+BenchmarkMessageSizes/Classical_Pseudonym,Message Sizes,Pseudonym Derivation,Classical,Classical_Pseudonym,,6.62e-07,1.32e-08,0.0199,6.58e-07,6.65e-07,1511080755.18,1.6544,48,,2500,,
+BenchmarkMessageSizes/FROST_AggregateSignature,Message Sizes,Signing,Both,FROST_AggregateSignature,,3.38e-07,1.22e-08,0.0362,3.35e-07,3.41e-07,2958860010.42,0.8449,64,,2500,,
+BenchmarkMessageSizes/FROST_Commitment_PerSigner,Message Sizes,Signing,Both,FROST_Commitment_PerSigner,,6.62e-07,1.29e-08,0.0195,6.59e-07,6.66e-07,1510254628.93,1.6553,164,,2500,,
+BenchmarkMessageSizes/FROST_PartialSig_PerSigner,Message Sizes,Signing,Both,FROST_PartialSig_PerSigner,,6.62e-07,1.29e-08,0.0195,6.58e-07,6.66e-07,1510656168.61,1.6549,104,,2500,,
+BenchmarkMessageSizes/Classical_Signature_Only,Message Sizes,Signing,Classical,Classical_Signature_Only,,3.37e-07,1.16e-08,0.0345,3.34e-07,3.40e-07,2969297464.22,0.8420,96,,2500,,
+BenchmarkUnlinkabilityEntropy,Security Properties,Unlinkability Entropy,Both,Unlinkability Entropy,,1.3202,0.0158,0.0119,1.3158,1.3245,757.4862,3300390.35,18856,13.0000,2500,,
+BenchmarkMessageSizes/Classical_ZKProof_Cred,ZK Proof Performance,ZK Proof (π_cred),Classical,Classical_ZKProof_Cred,,6.64e-07,1.41e-08,0.0212,6.60e-07,6.68e-07,1506663974.76,1.6593,1139,,2500,,
+BenchmarkMessageSizes/Classical_ZKProof_Deriv,ZK Proof Performance,ZK Proof (π_deriv),Classical,Classical_ZKProof_Deriv,,6.61e-07,1.39e-08,0.0210,6.57e-07,6.65e-07,1513079055.35,1.6523,143,,2500,1,0.0400
+BenchmarkMessageSizes/Classical_ZKProof_Unique_ref,ZK Proof Performance,ZK Proof (π_unique),Classical,Classical_ZKProof_Unique_ref,,6.62e-07,1.28e-08,0.0193,6.59e-07,6.66e-07,1509903456.77,1.6557,143,,2500,,
+BenchmarkMessageSizes/Classical_ZKProof_Total,ZK Proof Performance,ZK Proof Generation,Classical,Classical_ZKProof_Total,,6.65e-07,1.27e-08,0.0191,6.61e-07,6.68e-07,1504569377.20,1.6616,1330,,2500,,
+BenchmarkGenerateAdmissionBundle,ZK Proof Performance,ZK Proof Generation,Classical,ZK Proof Generation,,5.3477,0.0391,0.0073,5.3369,5.3586,186.9950,13369343.60,10783,131.0000,2500,,
+BenchmarkVerifyAdmissionBundle,ZK Proof Performance,ZK Proof Verification,Classical,ZK Proof Verification,,12.9347,0.0768,0.0059,12.9134,12.9560,77.3114,32336756.45,25840,259.0000,2500,,
