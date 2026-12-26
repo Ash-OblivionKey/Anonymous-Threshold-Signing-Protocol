@@ -125,3 +125,103 @@ func TestRandomizePSSignature(t *testing.T) {
 	}
 }
 
+func TestPS2KeyPairGeneration(t *testing.T) {
+	keyPair, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2 failed: %v", err)
+	}
+	if keyPair == nil {
+		t.Fatal("key pair is nil")
+	}
+	if keyPair.PrivateX == nil || keyPair.PrivateY1 == nil || keyPair.PrivateY2 == nil {
+		t.Fatal("private key parts are nil")
+	}
+	if keyPair.PublicX == nil || keyPair.PublicY1 == nil || keyPair.PublicY2 == nil || keyPair.PublicY1G1 == nil {
+		t.Fatal("public key parts are nil")
+	}
+}
+
+func TestPSSign2AndVerify2(t *testing.T) {
+	keyPair, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2 failed: %v", err)
+	}
+	m1, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar m1 failed: %v", err)
+	}
+	m2, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar m2 failed: %v", err)
+	}
+	sig, err := classical.PSSign2(keyPair, m1, m2)
+	if err != nil {
+		t.Fatalf("PSSign2 failed: %v", err)
+	}
+	if !classical.PSVerify2(sig, keyPair, m1, m2) {
+		t.Fatal("PSVerify2 failed for valid signature")
+	}
+
+	// Wrong message must fail.
+	wrongM2, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar wrong m2 failed: %v", err)
+	}
+	if classical.PSVerify2(sig, keyPair, m1, wrongM2) {
+		t.Fatal("PSVerify2 should fail for wrong message")
+	}
+
+	// Wrong key must fail.
+	otherKey, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2 other failed: %v", err)
+	}
+	if classical.PSVerify2(sig, otherKey, m1, m2) {
+		t.Fatal("PSVerify2 should fail for wrong key")
+	}
+}
+
+func TestPSBlindSign2AndVerifyBlind2(t *testing.T) {
+	keyPair, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2 failed: %v", err)
+	}
+
+	// Signer secret and commitment K = k*G1.
+	k, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar k failed: %v", err)
+	}
+	K := classical.ScalarMult(k, classical.G1Generator())
+	m2, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar m2 failed: %v", err)
+	}
+
+	sig, err := classical.PSBlindSign2(keyPair, K, m2)
+	if err != nil {
+		t.Fatalf("PSBlindSign2 failed: %v", err)
+	}
+	if !classical.PSVerifyBlind2(sig, keyPair, k, m2) {
+		t.Fatal("PSVerifyBlind2 failed for valid blind signature")
+	}
+
+	// Wrong message must fail.
+	wrongM2, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar wrong m2 failed: %v", err)
+	}
+	if classical.PSVerifyBlind2(sig, keyPair, k, wrongM2) {
+		t.Fatal("PSVerifyBlind2 should fail for wrong m2")
+	}
+
+	// Wrong key must fail.
+	otherKey, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2 other failed: %v", err)
+	}
+	if classical.PSVerifyBlind2(sig, otherKey, k, m2) {
+		t.Fatal("PSVerifyBlind2 should fail for wrong key")
+	}
+}
+

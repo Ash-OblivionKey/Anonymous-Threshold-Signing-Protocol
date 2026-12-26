@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 
 	"tsig/internal/crypto/classical"
@@ -51,8 +52,10 @@ func CreateSignedRevocationSnapshot(rl *RevocationList, issuerKeyPair *classical
 		return nil, errors.New("issuer key pair is nil")
 	}
 
-	root := rl.SparseMerkleRoot()
-	tags := rl.revocationSortedTags()
+	// Hold a single read lock for both the root and the tag list to eliminate the
+	// TOCTOU window that would exist between separate SparseMerkleRoot() and
+	// revocationSortedTags() calls.
+	root, tags := rl.snapshotRootAndSortedTags()
 	size := uint32(len(tags))
 	tagHex := make([]string, len(tags))
 	for i, tag := range tags {
@@ -235,10 +238,21 @@ func (s *RevocationSnapshot) revocationTagStrings() []string {
 }
 
 func snapshotPayloadBytes(snapshot *RevocationSnapshot) ([]byte, error) {
+	rawTags := snapshot.revocationTagStrings()
+
+	// Sort tags lexicographically before marshaling so that the JSON payload (and
+	// thus the HashToScalar input) is deterministic regardless of the order in
+	// which tags appear in the snapshot struct.  Without this, two snapshots that
+	// contain the same set of revoked tags but in different order would produce
+	// different signatures and fail cross-verification.
+	sortedTags := make([]string, len(rawTags))
+	copy(sortedTags, rawTags)
+	sort.Strings(sortedTags)
+
 	payload := revocationSnapshotPayload{
 		Version:        snapshot.Version,
 		Algorithm:      snapshot.Algorithm,
-		RevocationTags: snapshot.revocationTagStrings(),
+		RevocationTags: sortedTags,
 		EpochSalt:      snapshot.EpochSalt,
 		MerkleRoot:     snapshot.MerkleRoot,
 		TreeSize:       snapshot.TreeSize,

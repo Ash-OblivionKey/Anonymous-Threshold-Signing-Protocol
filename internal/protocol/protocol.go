@@ -7,7 +7,6 @@ package protocol
 // so existing tests and callers that import "tsig/internal/protocol" continue to work.
 
 import (
-	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol/coordinator"
 	"tsig/internal/protocol/messages"
@@ -101,7 +100,7 @@ const (
 	DistributionStatusRetrying  = coordinator.DistributionStatusRetrying
 )
 
-func NewProtocolFlow(issuerKP *classical.PSKeyPair) *ProtocolFlow {
+func NewProtocolFlow(issuerKP interface{}) *ProtocolFlow {
 	return coordinator.NewProtocolFlow(issuerKP)
 }
 func NewMessageHandlers(flow *ProtocolFlow) *MessageHandlers {

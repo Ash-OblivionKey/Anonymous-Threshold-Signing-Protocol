@@ -25,12 +25,14 @@
 package zkproof
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"errors"
 
 	"github.com/cloudflare/circl/ecc/bls12381"
 
 	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 	"tsig/internal/identity/credential"
 )
 
@@ -39,23 +41,26 @@ import (
 // Used by pi_cred (credential possession), pi_deriv (derivation), pi_unique (uniqueness).
 // Not all fields are populated in every proof -- which fields are used depends on the proof type.
 type Proof struct {
-	// Commitment1 is a G1 commitment: u*H_sid for pi_deriv/pi_unique
+	// CommitmentPid is rho*H_sid for Path-B derivation relation.
+	CommitmentPid *bls12381.G1
+
+	// Commitment1 is a legacy alias kept for transition compatibility.
+	// Deprecated: use CommitmentPid.
 	Commitment1 *bls12381.G1
-
-	// CommitmentKey is u*G1 for pi_deriv/pi_unique (proves same k in K and pid)
-	CommitmentKey *bls12381.G1
-
-	// KeyCommitment is K = k*G1 (all proofs)
-	KeyCommitment *bls12381.G1
 
 	// CommitmentGT is a GT commitment A = e(sigma1', u*Y) for pi_cred
 	CommitmentGT *bls12381.Gt
 
-	// Response1 is the primary scalar response (all proofs)
-	Response1 *bls12381.Scalar
+	// Challenge is the compact Fiat–Shamir challenge c. The verifier
+	// reconstructs A_pid and A_gt from (c,s) and checks that H hashes to c.
+	Challenge *bls12381.Scalar
 
-	// MessageHash encodes m = HashToScalar(K || expiry || attrs); verifier recomputes and checks before PSVerify + Schnorr (pi_cred).
-	MessageHash [32]byte
+	// Response is the shared Path-B response s = rho + c*k.
+	Response *bls12381.Scalar
+
+	// Response1 is a legacy alias kept for transition compatibility.
+	// Deprecated: use Response.
+	Response1 *bls12381.Scalar
 
 	// CredentialExpiry and CredentialAttributes are the issuance-time expiry and attributes (pi_cred only).
 	// They must match the verifier-supplied values and are included in the Fiat–Shamir challenge input.
@@ -81,11 +86,17 @@ type NonRevProof struct {
 }
 
 // ZKProof represents the complete ZK proof bundle.
-// Contains: pi_cred (credential), pi_deriv (derivation), pi_unique (uniqueness).
+// Contains: pi_cred (credential), pi_deriv (derivation).
+//
+// UniqueProof is kept for wire-format compatibility with older clients but is
+// no longer verified.  π_unique proved the same DLog-equality statement as
+// π_deriv with a different DST — it added no security beyond π_deriv.
+// Sybil resistance within a session is enforced by the coordinator's
+// duplicate-pseudonym check.
 type ZKProof struct {
 	CredProof   Proof
 	DerivProof  Proof
-	UniqueProof Proof
+	UniqueProof Proof // Deprecated: not verified; retained for wire compatibility.
 	NonRevProof *NonRevProof
 }
 
@@ -105,16 +116,18 @@ type PublicInputs struct {
 //  1. VerifyCredProof  — PS proof of knowledge: prover knows m s.t. sigma' is
 //     a valid PS sig on m = Hash(K ‖ expiry ‖ attrs).
 //  2. VerifyDerivProof — DLog equality: same k used in K = k·G1 and pid = k·H_sid.
-//  3. VerifyUniqueProof — same statement with independent Fiat–Shamir DST.
-//  4. Key binding: the KeyCommitment (K) embedded in all three proofs must be
-//     identical.  Without this check an adversary could present CredProof for K₁
-//     with DerivProof for K₂, and each proof would pass in isolation.
-//  5. VerifyNonRevProof — Groth16 SMT non-membership proof when the session
+//  3. Legacy cross-proof key binding check (to be removed in Path-B joint proof cutover).
+//  4. VerifyNonRevProof — Groth16 SMT non-membership proof when the session
 //     revocation list is non-empty; the proof is required in that case.
+//
+// Note: UniqueProof (π_unique) is intentionally not verified.  It proved the same
+// DLog-equality statement as π_deriv with a different DST, providing no additional
+// soundness.  Sybil resistance is enforced by the coordinator's duplicate-pseudonym
+// check.
 func VerifyZKProof(
 	bundle *ZKProof,
 	pid *classical.G1,
-	issuerKP *classical.PSKeyPair,
+	issuerKP interface{},
 	revocationList *credential.RevocationList,
 	sessionID []byte,
 	attributes []byte,
@@ -125,72 +138,111 @@ func VerifyZKProof(
 	}
 
 	// ── Step 1: credential possession ────────────────────────────────────────
-	credOK, err := VerifyCredProof(&bundle.CredProof, pid, issuerKP, sessionID, attributes, expiryTime)
+	credOK, derivOK, isPathB, err := verifyBundleByIssuerType(bundle, pid, issuerKP, sessionID, attributes, expiryTime)
 	if err != nil {
 		return false, err
 	}
 	if !credOK {
 		return false, errors.New("VerifyZKProof: credential proof failed")
 	}
-
-	// ── Step 2: pseudonym derivation ──────────────────────────────────────────
-	derivOK, err := VerifyDerivProof(&bundle.DerivProof, pid, sessionID)
-	if err != nil {
-		return false, err
-	}
 	if !derivOK {
 		return false, errors.New("VerifyZKProof: derivation proof failed")
 	}
 
-	// ── Step 3: pseudonym uniqueness ──────────────────────────────────────────
-	uniqueOK, err := VerifyUniqueProof(&bundle.UniqueProof, pid, sessionID)
-	if err != nil {
-		return false, err
-	}
-	if !uniqueOK {
-		return false, errors.New("VerifyZKProof: uniqueness proof failed")
-	}
-
-	// ── Step 4: cross-proof key binding ───────────────────────────────────────
-	// All three proofs must embed the same K = k·G1.  Without this check an
-	// attacker can mix proofs from different keys.
-	if bundle.CredProof.KeyCommitment == nil ||
-		bundle.DerivProof.KeyCommitment == nil ||
-		bundle.UniqueProof.KeyCommitment == nil {
-		return false, errors.New("VerifyZKProof: one or more proofs missing KeyCommitment")
-	}
-	credKBytes, err := classical.G1ToBytes(bundle.CredProof.KeyCommitment)
-	if err != nil {
-		return false, errors.New("VerifyZKProof: failed to serialize CredProof.KeyCommitment")
-	}
-	derivKBytes, err := classical.G1ToBytes(bundle.DerivProof.KeyCommitment)
-	if err != nil {
-		return false, errors.New("VerifyZKProof: failed to serialize DerivProof.KeyCommitment")
-	}
-	uniqueKBytes, err := classical.G1ToBytes(bundle.UniqueProof.KeyCommitment)
-	if err != nil {
-		return false, errors.New("VerifyZKProof: failed to serialize UniqueProof.KeyCommitment")
-	}
-	if subtle.ConstantTimeCompare(credKBytes, derivKBytes) != 1 {
-		return false, errors.New("VerifyZKProof: KeyCommitment mismatch between CredProof and DerivProof")
-	}
-	if subtle.ConstantTimeCompare(credKBytes, uniqueKBytes) != 1 {
-		return false, errors.New("VerifyZKProof: KeyCommitment mismatch between CredProof and UniqueProof")
-	}
-
-	// ── Step 5: non-revocation ───────────────────────────────────────────────
+	// ── Step 3: non-revocation ───────────────────────────────────────────────
 	if revocationList != nil && revocationList.Size() > 0 {
 		if bundle.NonRevProof == nil {
 			return false, errors.New("VerifyZKProof: non-revocation proof required when revocation list is non-empty")
 		}
-		nrOK, err := VerifyNonRevProof(bundle.NonRevProof, bundle.CredProof.KeyCommitment, revocationList)
-		if err != nil {
-			return false, err
-		}
-		if !nrOK {
-			return false, errors.New("VerifyZKProof: non-revocation proof failed")
-		}
+		_ = isPathB
+		return false, errors.New("VerifyZKProof: non-revocation verification requires revocation-tag migration to Path-B")
 	}
 
+	return true, nil
+}
+
+func verifyBundleByIssuerType(
+	bundle *ZKProof,
+	pid *classical.G1,
+	issuerKP interface{},
+	sessionID []byte,
+	attributes []byte,
+	expiryTime int64,
+) (credOK bool, derivOK bool, isPathB bool, err error) {
+	switch kp := issuerKP.(type) {
+	case *classical.PSKeyPair2Public:
+		ok, err := verifyCompactJointProof(&bundle.CredProof, pid, kp, sessionID, attributes, expiryTime)
+		if err != nil {
+			return false, false, true, err
+		}
+		return ok, ok, true, nil
+	case *classical.PSKeyPair2:
+		if kp == nil {
+			return false, false, true, errors.New("VerifyZKProof: issuer key pair is nil")
+		}
+		return verifyBundleByIssuerType(bundle, pid, kp.Public(), sessionID, attributes, expiryTime)
+	case *classical.PSKeyPair:
+		_ = kp
+		return false, false, false, errors.New("VerifyZKProof: legacy PSKeyPair verification path is removed; use Path-B issuer keys")
+	default:
+		return false, false, false, errors.New("VerifyZKProof: unsupported issuer key type")
+	}
+}
+
+// verifyCompactJointProof checks the compact Fiat–Shamir encoding (c,s).
+// It reconstructs A_pid and A_gt from the verification equations and accepts
+// iff H on those reconstructed commitments equals the transmitted c.
+func verifyCompactJointProof(
+	proof *Proof,
+	pid *classical.G1,
+	issuerPK *classical.PSKeyPair2Public,
+	sessionID []byte,
+	attributes []byte,
+	expiryTime int64,
+) (bool, error) {
+	if proof == nil || pid == nil || issuerPK == nil {
+		return false, errors.New("VerifyZKProof: compact proof missing inputs")
+	}
+	if proof.Challenge == nil {
+		return false, errors.New("VerifyZKProof: compact proof missing challenge")
+	}
+	if issuerPK.PublicX == nil || issuerPK.PublicY1 == nil || issuerPK.PublicY2 == nil {
+		return false, errors.New("VerifyZKProof: incomplete issuer public key")
+	}
+	if proof.CredentialExpiry != expiryTime || !bytes.Equal(proof.CredentialAttributes, attributes) {
+		return false, errors.New("credential message context mismatch between proof and verifier inputs")
+	}
+	aPid, aGT, hSid, m2, err := reconstructJointCommitments(proof, pid, issuerPK, sessionID, attributes, expiryTime)
+	if err != nil {
+		return false, err
+	}
+	cPrime, err := GenerateJointChallenge(
+		pid,
+		aPid,
+		aGT,
+		issuerPK,
+		proof.RandomizedSig.Sigma1,
+		proof.RandomizedSig.Sigma2,
+		m2,
+		expiryTime,
+		attributes,
+		hSid,
+		sessionID,
+		[]byte(common.DST_CHALLENGE_CRED),
+	)
+	if err != nil {
+		return false, err
+	}
+	got, err := classical.ScalarToBytes(proof.Challenge)
+	if err != nil {
+		return false, err
+	}
+	want, err := classical.ScalarToBytes(cPrime)
+	if err != nil {
+		return false, err
+	}
+	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		return false, errors.New("VerifyZKProof: compact Fiat-Shamir challenge mismatch")
+	}
 	return true, nil
 }

@@ -41,8 +41,9 @@ func TestDistributeResult(t *testing.T) {
 	session.AddParticipant([48]byte{1, 2, 3}, participant1)
 	session.AddParticipant([48]byte{4, 5, 6}, participant2)
 
-	// Update result with correct participant count
+	// Update result with correct participant count and signing threshold
 	result.ParticipantCount = 2
+	result.SigningThreshold = 2 // must equal session.MinParticipants
 
 	// Should succeed now
 	distResult, err := coordinator.DistributeResult(result, session)
@@ -224,6 +225,7 @@ func TestRetryFailedDistributions(t *testing.T) {
 		Result:           []byte("test_result"),
 		Success:          true,
 		ParticipantCount: 2,
+		SigningThreshold:  2, // must equal session.MinParticipants
 		MPCFunction:      "sum",
 	}
 

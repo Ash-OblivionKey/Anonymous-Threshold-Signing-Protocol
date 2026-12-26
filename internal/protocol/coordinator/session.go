@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"tsig/internal/identity/credential"
+	"tsig/internal/protocol/messages"
 )
 
 // ============================================================================
@@ -37,6 +38,7 @@ func NewSession(sessionID []byte, minParticipants, maxParticipants int, mpcFunct
 		MinParticipants: minParticipants,
 		MaxParticipants: maxParticipants,
 		Participants:    make(map[string]*Participant),
+		RelayQueues:     make(map[string][]messages.MPCRelayMessage),
 		CreatedAt:       time.Now(),
 		Deadline:        deadline,
 		MPCFunction:     mpcFunction,
@@ -75,8 +77,13 @@ func (s *Session) HasMinimumParticipants() bool {
 	return s.GetParticipantCount() >= s.MinParticipants
 }
 
-// UpdateStatus updates the session status based on current participant count
-// Must be called while holding ParticipantMutex lock
+// UpdateStatus updates the session status based on current participant count.
+// Must be called while holding ParticipantMutex lock.
+//
+// SessionStatusRunning is intentionally not set here.  In the FROST flow the
+// status transitions directly Open → Ready → FROSTKeyDist (via PrepareFROSTKeys).
+// The Running state is vestigial from the removed centralized MPC engine and
+// must not be entered during the FROST signing flow.
 func (s *Session) UpdateStatus() {
 	count := len(s.Participants) // Use len directly since we're already locked
 
@@ -86,10 +93,6 @@ func (s *Session) UpdateStatus() {
 			s.Status = SessionStatusReady
 			now := time.Now()
 			s.StartedAt = &now
-		}
-	case SessionStatusReady:
-		if count >= s.MaxParticipants {
-			s.Status = SessionStatusRunning
 		}
 	}
 }
@@ -155,12 +158,12 @@ func (s *Session) RemoveParticipant(pseudonymBytes [48]byte) {
 		return
 	}
 
-	s.FROSTMu.Lock()
+	// Status is protected by ParticipantMutex (already held); FROSTMu is not needed here.
 	inDistributedFROST := s.Status == SessionStatusFROSTKeyDist ||
 		s.Status == SessionStatusFROSTRound1 || s.Status == SessionStatusFROSTRound2
-	s.FROSTMu.Unlock()
 	if inDistributedFROST {
-		s.Status = SessionStatusCompleted
+		// Removing a participant during FROST rounds aborts signing — mark Cancelled, not Completed.
+		s.Status = SessionStatusCancelled
 		return
 	}
 
@@ -169,10 +172,6 @@ func (s *Session) RemoveParticipant(pseudonymBytes [48]byte) {
 		if count < s.MinParticipants {
 			s.Status = SessionStatusOpen
 			s.StartedAt = nil
-		}
-	case SessionStatusRunning:
-		if count < s.MaxParticipants {
-			s.Status = SessionStatusReady
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"tsig/internal/crypto/classical"
+	"tsig/internal/crypto/common"
 	"tsig/internal/identity/credential"
 	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
@@ -29,13 +30,14 @@ var (
 	coordinatorURL     = flag.String("coordinator", "http://localhost:8080", "Coordinator service URL")
 	credentialFile     = flag.String("credential", "credential.json", "Path to credential file")
 	sessionID          = flag.String("session", "", "Session ID to join")
-	command            = flag.String("command", "join", "Command: join, participate, get-result, generate-credential (submit-input removed; use participate)")
+	command            = flag.String("command", "join", "Command: join, participate, get-result")
 	masterPassword     = flag.String("password", "", "Master password for credential encryption (optional)")
-	userID             = flag.String("user-id", "", "User ID for credential generation")
-	issuerPKFile       = flag.String("issuer-pk", "", "Path to issuer public key file")
 	outputFile         = flag.String("output", "", "Output file for results")
 	revocationListFile = flag.String("revocation-list", "", "Path to revocation list file (optional)")
 	verbose            = flag.Bool("verbose", false, "Verbose output")
+	issuerKeyFile      = flag.String("issuer-key-file", "issuer_keypair.json", "Path to issuer key file for Path-B credential obtain")
+	issueAttributes    = flag.String("issue-attributes", "authorized", "Attributes used when obtaining Path-B credential")
+	issueExpiryHours   = flag.Int("issue-expiry-hours", 24*365, "Credential expiry in hours for Path-B obtain")
 	tlsCAFile          = flag.String("tls-ca", "", "PEM CA file to verify coordinator TLS (optional; or env "+transport.EnvTLSCAFile+")")
 	tlsInsecure        = flag.Bool("tls-insecure", false, "Skip TLS certificate verification (development only; or env "+transport.EnvTLSInsecureSkipVerify+"=1)")
 )
@@ -50,6 +52,11 @@ func main() {
 	}
 
 	switch *command {
+	case "obtain-credential":
+		if err := obtainCredentialPathB(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error obtaining credential: %v\n", err)
+			os.Exit(1)
+		}
 	case "join":
 		if err := joinSession(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error joining session: %v\n", err)
@@ -68,16 +75,61 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error getting result: %v\n", err)
 			os.Exit(1)
 		}
-	case "generate-credential":
-		if err := generateCredential(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error generating credential: %v\n", err)
-			os.Exit(1)
-		}
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", *command)
-		fmt.Fprintf(os.Stderr, "Available commands: join, participate, get-result, generate-credential\n")
+		fmt.Fprintf(os.Stderr, "Available commands: obtain-credential, join, participate, get-result\n")
+		fmt.Fprintf(os.Stderr, "To issue credentials use the dedicated issuer binary (cmd/issuer).\n")
 		os.Exit(1)
 	}
+}
+
+func obtainCredentialPathB() error {
+	kp2, err := loadIssuerKeyPair2(*issuerKeyFile)
+	if err != nil {
+		return fmt.Errorf("load issuer key pair2: %w", err)
+	}
+
+	k, err := classical.GenerateRandomScalar()
+	if err != nil {
+		return fmt.Errorf("generate secret key: %w", err)
+	}
+	kBytes, err := classical.ScalarToBytes(k)
+	if err != nil {
+		return fmt.Errorf("secret key serialization: %w", err)
+	}
+	var sk [32]byte
+	copy(sk[:], kBytes[:])
+
+	expiry := time.Now().Add(time.Duration(*issueExpiryHours) * time.Hour).Unix()
+	req, err := credential.IssueCredentialRequest(sk, []byte(*issueAttributes), expiry, 0, [32]byte{})
+	if err != nil {
+		return fmt.Errorf("IssueCredentialRequest: %w", err)
+	}
+	sig, err := credential.IssueCredentialSign(kp2, req)
+	if err != nil {
+		return fmt.Errorf("IssueCredentialSign: %w", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, kp2.Public(), req.Attributes, req.ExpiryTime)
+	if err != nil {
+		return fmt.Errorf("IssueCredentialFinalize: %w", err)
+	}
+
+	if *masterPassword == "" {
+		return fmt.Errorf("password is required to save credential safely; use -password")
+	}
+	enc, err := credential.EncryptCredential(cred, []byte(*masterPassword))
+	if err != nil {
+		return fmt.Errorf("EncryptCredential: %w", err)
+	}
+	data, err := json.Marshal(enc)
+	if err != nil {
+		return fmt.Errorf("marshal encrypted credential: %w", err)
+	}
+	if err := os.WriteFile(*credentialFile, data, 0600); err != nil {
+		return fmt.Errorf("write credential file: %w", err)
+	}
+	fmt.Printf("Path-B credential obtained and saved: %s\n", *credentialFile)
+	return nil
 }
 
 // configureParticipantTransport sets TLS client options when using https:// coordinator
@@ -122,14 +174,14 @@ func joinSession() error {
 
 	sessionIDBytes := []byte(*sessionID)
 
-	// Derive pseudonym
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionIDBytes)
+	// Generate admission bundle + pseudonym via unified helper.
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionIDBytes)
 	if err != nil {
-		return fmt.Errorf("failed to derive pseudonym: %w", err)
+		return fmt.Errorf("failed to generate admission bundle: %w", err)
 	}
 
 	var pidBytes [48]byte
-	pidBytesSlice, err := classical.G1ToBytes(derivData.Pseudonym)
+	pidBytesSlice, err := classical.G1ToBytes(pid)
 	if err != nil {
 		return fmt.Errorf("failed to serialize pseudonym: %w", err)
 	}
@@ -141,34 +193,13 @@ func joinSession() error {
 		fmt.Printf("DEBUG: Pseudonym bytes (full): %x\n", pidBytes)
 	}
 
-	// Generate ZK proofs (all three: cred, deriv, unique)
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionIDBytes)
-	if err != nil {
-		return fmt.Errorf("failed to generate credential proof: %w", err)
-	}
-
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionIDBytes)
-	if err != nil {
-		return fmt.Errorf("failed to generate derivation proof: %w", err)
-	}
-
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionIDBytes)
-	if err != nil {
-		return fmt.Errorf("failed to generate uniqueness proof: %w", err)
-	}
-
 	nonRevProof, err := zkproof.GenerateNonRevProof(cred, revocationList)
 	if err != nil {
 		return fmt.Errorf("failed to generate non-revocation proof: %w", err)
 	}
 
-	// Combine all proofs into ZKProof bundle
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-		NonRevProof: nonRevProof,
-	}
+	// Attach optional non-revocation proof to unified admission bundle.
+	zkProof.NonRevProof = nonRevProof
 
 	zkProofBytes, err := messages.SerializeZKProof(zkProof)
 	if err != nil {
@@ -177,7 +208,7 @@ func joinSession() error {
 
 	// Create submission
 	submission := &messages.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionIDBytes,
 		Attributes:     cred.Attributes,
@@ -286,10 +317,49 @@ func participateFROST() error {
 	}
 	base := strings.TrimSuffix(*coordinatorURL, "/")
 
-	// 1) Key share
+	// 1) Key share — with Schnorr proof of key ownership.
+	// Prove knowledge of k s.t. pid = k·H_sid so the coordinator only releases
+	// the key share to its rightful holder.
+	// Protocol: R = r·H_sid; c = H(pid_bytes ‖ R_bytes ‖ sessionID); s = r + c·k
+	secretScalar, err := classical.ScalarFromBytes(cred.SecretKey[:])
+	if err != nil {
+		return fmt.Errorf("secret key: %w", err)
+	}
+	hSid, err := classical.HashToG1(sessionIDBytes, []byte(common.DST_TSIG_PSEUDONYM))
+	if err != nil {
+		return fmt.Errorf("H_sid: %w", err)
+	}
+	r, err := classical.GenerateRandomScalar()
+	if err != nil {
+		return fmt.Errorf("random scalar: %w", err)
+	}
+	R := classical.ScalarMult(r, hSid)
+	RBytes, err := classical.G1ToBytes(R)
+	if err != nil {
+		return fmt.Errorf("R bytes: %w", err)
+	}
+	challengeInput := make([]byte, 0, 48+48+len(sessionIDBytes))
+	challengeInput = append(challengeInput, pidBytes[:]...)
+	challengeInput = append(challengeInput, RBytes...)
+	challengeInput = append(challengeInput, sessionIDBytes...)
+	c, err := classical.HashToScalar(challengeInput, []byte(common.DST_KEYSHARE_AUTH))
+	if err != nil {
+		return fmt.Errorf("challenge: %w", err)
+	}
+	ck := &classical.Scalar{}
+	ck.Mul(c, secretScalar)
+	s := &classical.Scalar{}
+	s.Add(r, ck)
+	sBytes, err := classical.ScalarToBytes(s)
+	if err != nil {
+		return fmt.Errorf("s bytes: %w", err)
+	}
+
 	keyShareBody, err := json.Marshal(map[string]string{
 		"session_id":      base64.StdEncoding.EncodeToString(sessionIDBytes),
 		"pseudonym_bytes": base64.StdEncoding.EncodeToString(pidBytes[:]),
+		"proof_r":         base64.StdEncoding.EncodeToString(RBytes),
+		"proof_s":         base64.StdEncoding.EncodeToString(sBytes[:]),
 	})
 	if err != nil {
 		return err
@@ -362,10 +432,11 @@ func participateFROST() error {
 		return err
 	}
 	commBody, err := messages.SerializeFROSTCommitment(&messages.FROSTCommitment{
-		SessionID: sessionIDBytes,
-		Index:     comm.Index,
-		Hiding:    hiding,
-		Binding:   binding,
+		SessionID:      sessionIDBytes,
+		Index:          comm.Index,
+		Hiding:         hiding,
+		Binding:        binding,
+		PseudonymBytes: pidBytes[:],
 	})
 	if err != nil {
 		return err
@@ -442,9 +513,10 @@ func participateFROST() error {
 		return err
 	}
 	sigBody, err := messages.SerializeFROSTPartialSig(&messages.FROSTPartialSig{
-		SessionID: sessionIDBytes,
-		Index:     ps.Index,
-		ZI:        zb,
+		SessionID:      sessionIDBytes,
+		Index:          ps.Index,
+		ZI:             zb,
+		PseudonymBytes: pidBytes[:],
 	})
 	if err != nil {
 		return err
@@ -672,92 +744,82 @@ func loadRevocationList(filename string) (*credential.RevocationList, error) {
 	return rl, nil
 }
 
-// generateCredential generates a new credential (helper command).
-// Demo defaults: a fresh issuer key pair each run, attributes "authorized", 1-year expiry.
-// For reproducible verification against a fixed coordinator issuer key, use cmd/issuer or persist keys.
-func generateCredential() error {
-	if *userID == "" {
-		return fmt.Errorf("user ID is required (use -user-id flag)")
-	}
-
-	if *credentialFile == "" {
-		return fmt.Errorf("credential file path is required (use -credential flag)")
-	}
-
-	// Generate issuer key pair (in production, issuer would have this)
-	issuerKeyPair, err := classical.GeneratePSKeyPair()
+func loadIssuerKeyPair2(filename string) (*classical.PSKeyPair2, error) {
+	data, err := os.ReadFile(filename)
 	if err != nil {
-		return fmt.Errorf("failed to generate issuer key pair: %w", err)
+		return nil, fmt.Errorf("failed to read key file: %w", err)
+	}
+	var keyData map[string]interface{}
+	if err := json.Unmarshal(data, &keyData); err != nil {
+		return nil, fmt.Errorf("failed to parse key file: %w", err)
+	}
+	read := func(name string) ([]byte, error) {
+		v, ok := keyData[name].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing %s", name)
+		}
+		return base64.StdEncoding.DecodeString(v)
 	}
 
-	attributes := []byte("authorized")                         // demo default
-	expiryTime := time.Now().Add(365 * 24 * time.Hour).Unix() // demo: 1-year expiry
-	cred, err := credential.IssueCredential(issuerKeyPair, []byte(*userID), attributes, expiryTime, 0, [32]byte{})
+	publicXBytes, err := read("public_x")
 	if err != nil {
-		return fmt.Errorf("failed to issue credential: %w", err)
+		return nil, err
+	}
+	publicY1Bytes, err := read("public_y1")
+	if err != nil {
+		return nil, err
+	}
+	publicY2Bytes, err := read("public_y2")
+	if err != nil {
+		return nil, err
+	}
+	privateXBytes, err := read("private_x")
+	if err != nil {
+		return nil, err
+	}
+	privateY1Bytes, err := read("private_y1")
+	if err != nil {
+		return nil, err
+	}
+	privateY2Bytes, err := read("private_y2")
+	if err != nil {
+		return nil, err
 	}
 
-	// Save credential (encrypted if password provided)
-	if *masterPassword != "" {
-		encCred, err := credential.EncryptCredential(cred, []byte(*masterPassword))
-		if err != nil {
-			return fmt.Errorf("failed to encrypt credential: %w", err)
-		}
-
-		data, err := json.Marshal(encCred)
-		if err != nil {
-			return fmt.Errorf("failed to serialize encrypted credential: %w", err)
-		}
-
-		if err := os.WriteFile(*credentialFile, data, 0600); err != nil {
-			return fmt.Errorf("failed to write credential file: %w", err)
-		}
-
-		fmt.Printf("Encrypted credential saved to: %s\n", *credentialFile)
-	} else {
-		// Save plain credential (for testing only)
-		data, err := json.Marshal(cred)
-		if err != nil {
-			return fmt.Errorf("failed to serialize credential: %w", err)
-		}
-
-		if err := os.WriteFile(*credentialFile, data, 0600); err != nil {
-			return fmt.Errorf("failed to write credential file: %w", err)
-		}
-
-		fmt.Printf("WARNING: Plain credential saved to: %s (not encrypted - use -password flag for encryption)\n", *credentialFile)
+	pubX, err := classical.G2FromBytes(publicXBytes)
+	if err != nil {
+		return nil, err
+	}
+	pubY1, err := classical.G2FromBytes(publicY1Bytes)
+	if err != nil {
+		return nil, err
+	}
+	pubY2, err := classical.G2FromBytes(publicY2Bytes)
+	if err != nil {
+		return nil, err
+	}
+	privX, err := classical.ScalarFromBytes(privateXBytes)
+	if err != nil {
+		return nil, err
+	}
+	privY1, err := classical.ScalarFromBytes(privateY1Bytes)
+	if err != nil {
+		return nil, err
+	}
+	privY2, err := classical.ScalarFromBytes(privateY2Bytes)
+	if err != nil {
+		return nil, err
 	}
 
-	// Save issuer public key if requested
-	if *issuerPKFile != "" {
-		publicXBytes, err := classical.G2ToBytes(issuerKeyPair.PublicX)
-		if err != nil {
-			return fmt.Errorf("failed to serialize issuer public key X: %w", err)
-		}
-		publicYBytes, err := classical.G2ToBytes(issuerKeyPair.PublicY)
-		if err != nil {
-			return fmt.Errorf("failed to serialize issuer public key Y: %w", err)
-		}
-
-		publicKeyData := map[string]interface{}{
-			"version":               "1.0",
-			"algorithm":              "PS-BLS12-381",
-			"public_x_standalone": base64.StdEncoding.EncodeToString(publicXBytes),
-			"public_y_standalone": base64.StdEncoding.EncodeToString(publicYBytes),
-			"created_at":             time.Now().Unix(),
-		}
-
-		pkData, err := json.MarshalIndent(publicKeyData, "", "  ")
-		if err != nil {
-			return fmt.Errorf("failed to serialize issuer public key: %w", err)
-		}
-
-		if err := os.WriteFile(*issuerPKFile, pkData, 0644); err != nil {
-			return fmt.Errorf("failed to write issuer public key file: %w", err)
-		}
-
-		fmt.Printf("Issuer public key saved to: %s\n", *issuerPKFile)
-	}
-
-	return nil
+	return &classical.PSKeyPair2{
+		PrivateX:  privX,
+		PrivateY1: privY1,
+		PrivateY2: privY2,
+		PublicX:   pubX,
+		PublicY1:  pubY1,
+		PublicY2:  pubY2,
+		PublicY1G1: classical.ScalarMult(privY1, classical.G1Generator()),
+	}, nil
 }
+
+

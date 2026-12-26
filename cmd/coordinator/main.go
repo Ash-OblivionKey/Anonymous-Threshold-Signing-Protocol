@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -89,7 +90,7 @@ func startCoordinator() error {
 		}
 
 		if *revocationRefresh > 0 {
-			startRevocationRefresh(flow, issuerKeyPair, *revocationFile, *revocationRefresh)
+			startRevocationRefresh(context.Background(), flow, issuerKeyPair, *revocationFile, *revocationRefresh)
 		}
 	}
 
@@ -212,27 +213,33 @@ func loadRevocationSnapshot(filename string, issuerKeyPair *classical.PSKeyPair)
 	return rl, nil
 }
 
-func startRevocationRefresh(flow *coordinator.ProtocolFlow, issuerKeyPair *classical.PSKeyPair, filename string, interval time.Duration) {
+// startRevocationRefresh periodically reloads the revocation snapshot and
+// updates the in-memory list in place via ReplaceAll (which is internally
+// locked).  ctx governs shutdown: cancel it to stop the goroutine cleanly.
+//
+// Precondition: flow.RevocationList must be non-nil before this is called.
+// session.RevocationList is the same pointer, so ReplaceAll updates both.
+func startRevocationRefresh(ctx context.Context, flow *coordinator.ProtocolFlow, issuerKeyPair *classical.PSKeyPair, filename string, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	go func() {
-		for range ticker.C {
-			_, rl, err := credential.LoadSignedRevocationSnapshot(filename, issuerKeyPair)
-			if err != nil {
-				log.Printf("WARN: failed to refresh revocation snapshot: %v", err)
-				continue
-			}
-
-			if flow.RevocationList == nil {
-				flow.RevocationList = rl
-				if flow.Coordinator != nil {
-					flow.Coordinator.RevocationList = rl
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, rl, err := credential.LoadSignedRevocationSnapshot(filename, issuerKeyPair)
+				if err != nil {
+					log.Printf("WARN: failed to refresh revocation snapshot: %v", err)
+					continue
 				}
-			} else {
+				// ReplaceAll holds the list's internal lock; no pointer
+				// reassignment needed because session.RevocationList
+				// already points to the same object as flow.RevocationList.
 				flow.RevocationList.ReplaceAll(rl.GetAll())
-			}
-
-			if log.Default().Writer() != io.Discard {
-				log.Printf("Revocation snapshot refreshed (tags=%d)", flow.RevocationList.Size())
+				if log.Default().Writer() != io.Discard {
+					log.Printf("Revocation snapshot refreshed (tags=%d)", flow.RevocationList.Size())
+				}
 			}
 		}
 	}()

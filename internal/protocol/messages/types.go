@@ -65,8 +65,17 @@ type Message struct {
 
 // CredentialRequest represents a request for credential issuance
 type CredentialRequest struct {
-	UserID            []byte
-	Attributes        []byte
+	UserID     []byte
+	Attributes []byte
+	// KeyShareIndex is the intended FROST signer index (1…n) when policy binding is used.
+	// Zero means no explicit index (legacy / issuer default).
+	KeyShareIndex uint32 `json:"key_share_index,omitempty"`
+	// SigningGroupID binds the credential to a threshold signing group (with KeyShareIndex).
+	// Zero means no group binding (legacy).
+	SigningGroupID [32]byte `json:"signing_group_id,omitempty"`
+	// ExpiryTime is the requested Unix timestamp for credential expiry.
+	// Zero means the issuer should use its own policy-determined default.
+	ExpiryTime int64 `json:"expiry_time,omitempty"`
 }
 
 // CredentialResponse represents the response to credential request
@@ -176,6 +185,11 @@ type FROSTCommitment struct {
 	Index     uint16
 	Hiding    []byte // D_i = d_i·G, serialized
 	Binding   []byte // E_i = e_i·G, serialized
+	// PseudonymBytes identifies the submitting participant (48-byte BLS12-381 G1 point).
+	// Required by the coordinator to authenticate that the participant submitting index i
+	// was assigned that index at key distribution. Not included in FROSTCommitmentList
+	// broadcasts (stripped server-side).
+	PseudonymBytes []byte
 }
 
 // FROSTCommitmentList is sent by the coordinator once all t commitments are collected.
@@ -189,6 +203,10 @@ type FROSTPartialSig struct {
 	SessionID []byte
 	Index     uint16
 	ZI        []byte // z_i scalar, serialized
+	// PseudonymBytes identifies the submitting participant (48-byte BLS12-381 G1 point).
+	// Required by the coordinator to authenticate that the participant submitting index i
+	// was assigned that index at key distribution.
+	PseudonymBytes []byte
 }
 
 // ErrorMessage represents an error message

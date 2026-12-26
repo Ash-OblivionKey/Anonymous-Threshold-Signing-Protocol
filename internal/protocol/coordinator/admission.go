@@ -2,11 +2,11 @@ package coordinator
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"time"
 
-	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
 	"tsig/internal/identity/zkproof"
 )
@@ -17,7 +17,7 @@ import (
 
 // VerifyAdmissionRequest verifies an admission request and determines if participant should be admitted.
 // Algorithm order matches docs/architecture.md §3.1: session ID, cheap duplicate/session checks, then ZK proofs.
-func VerifyAdmissionRequest(req *AdmissionRequest, session *Session, issuerKeyPair *classical.PSKeyPair) (*AdmissionResponse, error) {
+func VerifyAdmissionRequest(req *AdmissionRequest, session *Session, issuerKeyPair interface{}) (*AdmissionResponse, error) {
 	if req == nil || session == nil {
 		return nil, errors.New("request and session cannot be nil")
 	}
@@ -59,10 +59,23 @@ func VerifyAdmissionRequest(req *AdmissionRequest, session *Session, issuerKeyPa
 	return admitParticipant(session, req)
 }
 
-// verifySessionIDMatches checks if two session IDs match using a constant-time
-// comparison to prevent timing side-channels.
+// sessionIDEqual reports whether two session IDs are equal using a constant-time
+// comparison that does not leak length information via short-circuit.
+// Both slices are hashed to a fixed 32-byte SHA-256 digest before the byte-level
+// comparison, so timing is independent of input lengths.
+// Returns false if either argument is empty.
+func sessionIDEqual(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	ha := sha256.Sum256(a)
+	hb := sha256.Sum256(b)
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+// verifySessionIDMatches checks if two session IDs match using sessionIDEqual.
 func verifySessionIDMatches(reqSessionID, sessionSessionID []byte) bool {
-	return subtle.ConstantTimeCompare(reqSessionID, sessionSessionID) == 1
+	return sessionIDEqual(reqSessionID, sessionSessionID)
 }
 
 // performEarlyValidationCheck performs early validation to fail fast before expensive ZK verification
@@ -121,7 +134,7 @@ func performEarlyValidationCheck(session *Session, pseudonymBytes [48]byte) *Adm
 }
 
 // verifyZKProofs verifies the full proof bundle via zkproof.VerifyZKProof.
-func verifyZKProofs(req *AdmissionRequest, issuerKeyPair *classical.PSKeyPair, session *Session) error {
+func verifyZKProofs(req *AdmissionRequest, issuerKeyPair interface{}, session *Session) error {
 	if req.ZKProof == nil {
 		return errors.New("ZK proof is nil")
 	}
@@ -166,20 +179,24 @@ func validateAdmissionClaims(session *Session, attributes []byte, expiryTime int
 
 // admitParticipant adds the participant to the session and returns the admission response
 func admitParticipant(session *Session, req *AdmissionRequest) (*AdmissionResponse, error) {
-	// Extract SigningGroupID from policy-prefixed attributes (zero for legacy credentials).
+	// Extract KeyShareIndex and SigningGroupID from policy-prefixed attributes
+	// (zero values for legacy credentials that lack the 36-byte prefix).
 	var signingGroupID [32]byte
-	if _, gid, _, ok := credential.DecodePolicyAttrs(req.Attributes); ok {
+	var keyShareIndex uint32
+	if idx, gid, _, ok := credential.DecodePolicyAttrs(req.Attributes); ok {
+		keyShareIndex = idx
 		signingGroupID = gid
 	}
 
 	// Create participant record
 	participant := &Participant{
-		Pseudonym:      req.Pseudonym,
-		PseudonymBytes: req.PseudonymBytes,
-		AdmittedAt:     time.Now(),
-		ZKProof:        req.ZKProof,
-		Verified:       true,
-		SigningGroupID: signingGroupID,
+		Pseudonym:       req.Pseudonym,
+		PseudonymBytes:  req.PseudonymBytes,
+		AdmittedAt:      time.Now(),
+		ZKProof:         req.ZKProof,
+		Verified:        true,
+		SigningGroupID:  signingGroupID,
+		KeyShareIndex:   keyShareIndex,
 	}
 
 	// CRITICAL: AddParticipant performs ALL checks atomically under lock to prevent race conditions.
@@ -199,7 +216,17 @@ func admitParticipant(session *Session, req *AdmissionRequest) (*AdmissionRespon
 	session.ParticipantMutex.RUnlock()
 
 	// Threshold reached: generate FROST key material for distributed signing.
-	if participantCountAfter == session.MinParticipants {
+	//
+	// Use >= (not ==) to avoid a TOCTOU race: if two participants arrive
+	// concurrently and both complete AddParticipant in rapid succession, the
+	// goroutine that reads participantCountAfter may see a value already above
+	// MinParticipants, causing == to be false for both and leaving the session
+	// permanently without key material.
+	//
+	// PrepareFROSTKeys is idempotent (returns nil immediately if Status >=
+	// FROSTKeyDist), so multiple concurrent callers reaching this branch are
+	// harmless — only the first one will actually run key generation.
+	if participantCountAfter >= session.MinParticipants {
 		if err := PrepareFROSTKeys(session, session.MinParticipants); err != nil {
 			session.RemoveParticipant(req.PseudonymBytes)
 			return &AdmissionResponse{

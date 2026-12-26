@@ -1,13 +1,12 @@
 package unit_test
 
 import (
-	"fmt"
+	"crypto/rand"
 	"testing"
 	"time"
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol/coordinator"
 	"tsig/internal/protocol/messages"
@@ -116,23 +115,36 @@ func TestSigningGroupID_ExtractedAtAdmission(t *testing.T) {
 	const threshold = 2
 	gid := sgid(0xCC)
 
-	issuerKP, err := classical.GeneratePSKeyPair()
+	issuerKP, err := classical.GeneratePSKeyPair2()
 	if err != nil {
-		t.Fatalf("GeneratePSKeyPair: %v", err)
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
 	}
 
-	flow := coordinator.NewProtocolFlow(issuerKP)
+	flow := coordinator.NewProtocolFlow(issuerKP.Public())
 	sessionID := []byte("test-gid-admission")
 	if err := flow.InitializeSession(sessionID, threshold, threshold+2, "FROST"); err != nil {
 		t.Fatalf("InitializeSession: %v", err)
 	}
 
 	for i := 0; i < threshold; i++ {
-		attrs := credential.EncodePolicyAttrs(uint32(i+1), gid, []byte("authorized"))
-		cred, err := credential.IssueCredential(issuerKP, []byte(fmt.Sprintf("user-%d", i)), attrs,
-			time.Now().Add(365*24*time.Hour).Unix(), uint32(i+1), gid)
+		// KeyShareIndex 0 = no explicit FROST index binding (legacy). Non-zero values must
+		// match lexicographic admit order (1…t); varying secrets yield unpredictable order.
+		attrs := credential.EncodePolicyAttrs(0, gid, []byte("authorized"))
+		var sk [32]byte
+		if _, err := rand.Read(sk[:]); err != nil {
+			t.Fatalf("secret generation failed: %v", err)
+		}
+		issueReq, err := credential.IssueCredentialRequest(sk, attrs, time.Now().Add(365*24*time.Hour).Unix(), 0, gid)
 		if err != nil {
-			t.Fatalf("IssueCredential(%d): %v", i, err)
+			t.Fatalf("IssueCredentialRequest(%d): %v", i, err)
+		}
+		issueSig, err := credential.IssueCredentialSign(issuerKP, issueReq)
+		if err != nil {
+			t.Fatalf("IssueCredentialSign(%d): %v", i, err)
+		}
+		cred, err := credential.IssueCredentialFinalize(sk, issueSig, issuerKP.Public(), issueReq.Attributes, issueReq.ExpiryTime)
+		if err != nil {
+			t.Fatalf("IssueCredentialFinalize(%d): %v", i, err)
 		}
 
 		sub, err := buildSGIDPseudonymSubmission(t, cred, sessionID)
@@ -154,45 +166,22 @@ func TestSigningGroupID_ExtractedAtAdmission(t *testing.T) {
 // buildSGIDPseudonymSubmission builds a full PseudonymSubmission from a credential.
 func buildSGIDPseudonymSubmission(t *testing.T, cred *credential.Credential, sessionID []byte) (*messages.PseudonymSubmission, error) {
 	t.Helper()
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	var pidBytes [48]byte
-	b, err := classical.G1ToBytes(derivData.Pseudonym)
+	b, err := classical.G1ToBytes(pid)
 	if err != nil {
 		return nil, err
 	}
 	copy(pidBytes[:], b[:48])
-
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	nonRev, err := zkproof.GenerateNonRevProof(cred, nil)
-	if err != nil {
-		return nil, err
-	}
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-		NonRevProof: nonRev,
-	}
 	zkBytes, err := messages.SerializeZKProof(zkProof)
 	if err != nil {
 		return nil, err
 	}
 	return &messages.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,

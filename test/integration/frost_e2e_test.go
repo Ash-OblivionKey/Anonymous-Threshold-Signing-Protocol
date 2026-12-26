@@ -11,7 +11,6 @@ import (
 
 	"tsig/internal/crypto/classical"
 	"tsig/internal/identity/credential"
-	"tsig/internal/identity/pseudonym"
 	"tsig/internal/identity/zkproof"
 	"tsig/internal/protocol/coordinator"
 	"tsig/internal/protocol/frost"
@@ -23,12 +22,12 @@ import (
 func TestProcessInputSubmissionDeprecated(t *testing.T) {
 	const threshold = 2
 
-	issuerKP, err := classical.GeneratePSKeyPair()
+	issuerKP, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("GeneratePSKeyPair: %v", err)
 	}
 
-	flow := coordinator.NewProtocolFlow(issuerKP)
+	flow := coordinator.NewProtocolFlow(issuerKP.Public())
 	sessionID := []byte("frost-e2e-test-session")
 	if err := flow.InitializeSession(sessionID, threshold, threshold+2, "FROST-test"); err != nil {
 		t.Fatalf("InitializeSession: %v", err)
@@ -76,12 +75,12 @@ func TestFROSTDistributedE2E(t *testing.T) {
 
 func testFROSTDistributedE2E(t *testing.T, threshold int) {
 	t.Helper()
-	issuerKP, err := classical.GeneratePSKeyPair()
+	issuerKP, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("GeneratePSKeyPair: %v", err)
 	}
 
-	flow := coordinator.NewProtocolFlow(issuerKP)
+	flow := coordinator.NewProtocolFlow(issuerKP.Public())
 	sessionID := []byte(fmt.Sprintf("dist-frost-e2e-t%d-%d", threshold, time.Now().UnixNano()))
 	if err := flow.InitializeSession(sessionID, threshold, threshold+2, "FROST-dist"); err != nil {
 		t.Fatalf("InitializeSession: %v", err)
@@ -89,12 +88,7 @@ func testFROSTDistributedE2E(t *testing.T, threshold int) {
 	sess := flow.Coordinator
 
 	for i := 0; i < threshold; i++ {
-		userID := fmt.Sprintf("dist-user-%d-%d", threshold, i)
-		cred, err := credential.IssueCredential(issuerKP, []byte(userID), []byte("authorized"),
-			time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
-		if err != nil {
-			t.Fatalf("IssueCredential: %v", err)
-		}
+		cred := issuePathBCredentialForIntegration(t, issuerKP, []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix())
 		sub, err := buildPseudonymSubmission(t, cred, sessionID)
 		if err != nil {
 			t.Fatalf("buildPseudonymSubmission: %v", err)
@@ -156,22 +150,18 @@ func testFROSTDistributedE2E(t *testing.T, threshold int) {
 // TestFROSTDistributedRejectsWrongPartialSig checks aggregation fails when one z_i is corrupted.
 func TestFROSTDistributedRejectsWrongPartialSig(t *testing.T) {
 	const threshold = 2
-	issuerKP, err := classical.GeneratePSKeyPair()
+	issuerKP, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		t.Fatalf("GeneratePSKeyPair: %v", err)
 	}
-	flow2 := coordinator.NewProtocolFlow(issuerKP)
+	flow2 := coordinator.NewProtocolFlow(issuerKP.Public())
 	sessionID2 := []byte("dist-frost-bad-partial-2")
 	if err := flow2.InitializeSession(sessionID2, threshold, 4, "FROST-dist"); err != nil {
 		t.Fatalf("InitializeSession: %v", err)
 	}
 	s2 := flow2.Coordinator
 	for i := 0; i < threshold; i++ {
-		cred, err := credential.IssueCredential(issuerKP, []byte(fmt.Sprintf("bad-partial-b-%d", i)), []byte("authorized"),
-			time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
-		if err != nil {
-			t.Fatalf("IssueCredential: %v", err)
-		}
+		cred := issuePathBCredentialForIntegration(t, issuerKP, []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix())
 		sub, err := buildPseudonymSubmission(t, cred, sessionID2)
 		if err != nil {
 			t.Fatalf("buildPseudonymSubmission: %v", err)
@@ -204,14 +194,10 @@ type testParticipantData struct {
 	participant *coordinator.Participant
 }
 
-func makeTestParticipant(t *testing.T, issuerKP *classical.PSKeyPair, sessionID []byte, userID string) testParticipantData {
+func makeTestParticipant(t *testing.T, issuerKP *classical.PSKeyPair2, sessionID []byte, userID string) testParticipantData {
 	t.Helper()
 
-	cred, err := credential.IssueCredential(issuerKP, []byte(userID), []byte("authorized"),
-		time.Now().Add(365*24*time.Hour).Unix(), 0, [32]byte{})
-	if err != nil {
-		t.Fatalf("IssueCredential(%s): %v", userID, err)
-	}
+	cred := issuePathBCredentialForIntegration(t, issuerKP, []byte("authorized"), time.Now().Add(365*24*time.Hour).Unix())
 
 	// Derive a distinct pseudonym per user by hashing userID into the secret key.
 	var pidBytes [48]byte
@@ -230,45 +216,22 @@ func makeTestParticipant(t *testing.T, issuerKP *classical.PSKeyPair, sessionID 
 
 func buildPseudonymSubmission(t *testing.T, cred *credential.Credential, sessionID []byte) (*messages.PseudonymSubmission, error) {
 	t.Helper()
-	_, derivData, err := pseudonym.DerivePseudonym(cred.SecretKey, sessionID)
+	zkProof, pid, err := zkproof.GenerateAdmissionBundle(cred, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	var pidBytes [48]byte
-	b, err := classical.G1ToBytes(derivData.Pseudonym)
+	b, err := classical.G1ToBytes(pid)
 	if err != nil {
 		return nil, err
 	}
 	copy(pidBytes[:], b[:48])
-
-	credProof, err := zkproof.GenerateCredProof(cred, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	derivProof, err := zkproof.GenerateDerivProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	uniqueProof, err := zkproof.GenerateUniqueProof(cred.SecretKey, derivData.Pseudonym, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	nonRev, err := zkproof.GenerateNonRevProof(cred, nil)
-	if err != nil {
-		return nil, err
-	}
-	zkProof := &zkproof.ZKProof{
-		CredProof:   *credProof,
-		DerivProof:  *derivProof,
-		UniqueProof: *uniqueProof,
-		NonRevProof: nonRev,
-	}
 	zkBytes, err := messages.SerializeZKProof(zkProof)
 	if err != nil {
 		return nil, err
 	}
 	return &messages.PseudonymSubmission{
-		Pseudonym:      derivData.Pseudonym,
+		Pseudonym:      pid,
 		PseudonymBytes: pidBytes,
 		SessionID:      sessionID,
 		Attributes:     cred.Attributes,

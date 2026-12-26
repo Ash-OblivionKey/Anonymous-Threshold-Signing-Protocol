@@ -96,3 +96,126 @@ func TestCredentialExpiry(t *testing.T) {
 		t.Error("Expired credential should not be valid")
 	}
 }
+
+func TestIssueCredentialPathBFlow(t *testing.T) {
+	issuerKP2, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+
+	secret, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+
+	attrs := []byte("authorized")
+	expiry := time.Now().Add(365 * 24 * time.Hour).Unix()
+	var gid [32]byte
+	gid[0] = 7
+
+	req, err := credential.IssueCredentialRequest(sk, attrs, expiry, 3, gid)
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign: %v", err)
+	}
+	cred, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req.Attributes, expiry)
+	if err != nil {
+		t.Fatalf("IssueCredentialFinalize: %v", err)
+	}
+	if cred == nil {
+		t.Fatal("credential is nil")
+	}
+	if cred.Signature.Sigma1 == nil || cred.Signature.Sigma2 == nil {
+		t.Fatal("credential signature missing")
+	}
+}
+
+func TestIssueCredentialPathBRejectsTamperedRequest(t *testing.T) {
+	issuerKP2, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+	secret, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+
+	req, err := credential.IssueCredentialRequest(sk, []byte("a"), time.Now().Add(time.Hour).Unix(), 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	// Tamper proof response.
+	req.Proof.Response, err = classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	if _, err := credential.IssueCredentialSign(issuerKP2, req); err == nil {
+		t.Fatal("expected IssueCredentialSign to reject tampered proof")
+	}
+}
+
+func TestIssueCredentialPathBRejectsTamperedKAndSignature(t *testing.T) {
+	issuerKP2, err := classical.GeneratePSKeyPair2()
+	if err != nil {
+		t.Fatalf("GeneratePSKeyPair2: %v", err)
+	}
+	secret, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	secretBytes, err := classical.ScalarToBytes(secret)
+	if err != nil {
+		t.Fatalf("ScalarToBytes: %v", err)
+	}
+	var sk [32]byte
+	copy(sk[:], secretBytes[:])
+
+	req, err := credential.IssueCredentialRequest(sk, []byte("a"), time.Now().Add(time.Hour).Unix(), 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+
+	// Tamper K without updating proof.
+	randomScalar, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	req.KeyCommitment = classical.ScalarMult(randomScalar, classical.G1Generator())
+	if _, err := credential.IssueCredentialSign(issuerKP2, req); err == nil {
+		t.Fatal("expected IssueCredentialSign to reject tampered K")
+	}
+
+	// Fresh valid request then tamper returned signature before finalize.
+	req2, err := credential.IssueCredentialRequest(sk, []byte("a"), time.Now().Add(time.Hour).Unix(), 0, [32]byte{})
+	if err != nil {
+		t.Fatalf("IssueCredentialRequest: %v", err)
+	}
+	sig, err := credential.IssueCredentialSign(issuerKP2, req2)
+	if err != nil {
+		t.Fatalf("IssueCredentialSign: %v", err)
+	}
+	// Corrupt sigma2.
+	badScalar, err := classical.GenerateRandomScalar()
+	if err != nil {
+		t.Fatalf("GenerateRandomScalar: %v", err)
+	}
+	sig.Sigma2 = classical.ScalarMult(badScalar, classical.G1Generator())
+	if _, err := credential.IssueCredentialFinalize(sk, sig, issuerKP2.Public(), req2.Attributes, req2.ExpiryTime); err == nil {
+		t.Fatal("expected IssueCredentialFinalize to reject tampered signature")
+	}
+}

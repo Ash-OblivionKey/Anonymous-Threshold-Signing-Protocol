@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,8 @@ var (
 	credentialID   = flag.String("credential-id", "", "Revocation tag to revoke (hex, legacy flag)")
 	revocationTag  = flag.String("revocation-tag", "", "Revocation tag to revoke (hex)")
 	verbose        = flag.Bool("verbose", false, "Verbose output")
+	issuanceRequestFile = flag.String("issuance-request", "", "Path to Path-B issuance request JSON")
+	issuanceSignatureOut = flag.String("issuance-signature-out", "", "Output file for Path-B blind signature JSON")
 )
 
 func main() {
@@ -52,11 +55,31 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error revoking credential: %v\n", err)
 			os.Exit(1)
 		}
+	case "blind-sign":
+		if err := blindSignIssuanceRequest(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error blind-signing issuance request: %v\n", err)
+			os.Exit(1)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", *command)
-		fmt.Fprintf(os.Stderr, "Available commands: issue, generate-keys, revoke\n")
+		fmt.Fprintf(os.Stderr, "Available commands: issue, blind-sign, generate-keys, revoke\n")
 		os.Exit(1)
 	}
+}
+
+type issuanceRequestWire struct {
+	KeyCommitment  string `json:"key_commitment"`
+	ProofCommitment string `json:"proof_commitment"`
+	ProofResponse string `json:"proof_response"`
+	Attributes string `json:"attributes"`
+	ExpiryTime int64 `json:"expiry_time"`
+	KeyShareIndex uint32 `json:"key_share_index"`
+	SigningGroupID string `json:"signing_group_id"`
+}
+
+type issuanceSignatureWire struct {
+	Sigma1 string `json:"sigma1"`
+	Sigma2 string `json:"sigma2"`
 }
 
 // issueCredential issues a new credential to a user
@@ -136,38 +159,150 @@ func issueCredential() error {
 	return nil
 }
 
+func blindSignIssuanceRequest() error {
+	if *issuanceRequestFile == "" {
+		return fmt.Errorf("issuance request file is required (use -issuance-request)")
+	}
+	out := *issuanceSignatureOut
+	if out == "" {
+		out = "issuance_signature.json"
+	}
+
+	kp2, err := loadIssuerKeyPair2(*keyFile)
+	if err != nil {
+		return fmt.Errorf("failed to load Path-B issuer key pair: %w", err)
+	}
+
+	raw, err := os.ReadFile(*issuanceRequestFile)
+	if err != nil {
+		return fmt.Errorf("read issuance request: %w", err)
+	}
+	var wire issuanceRequestWire
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return fmt.Errorf("parse issuance request: %w", err)
+	}
+
+	kb, err := base64.StdEncoding.DecodeString(wire.KeyCommitment)
+	if err != nil {
+		return fmt.Errorf("decode key_commitment: %w", err)
+	}
+	K, err := classical.G1FromBytes(kb)
+	if err != nil {
+		return fmt.Errorf("deserialize key_commitment: %w", err)
+	}
+	rb, err := base64.StdEncoding.DecodeString(wire.ProofCommitment)
+	if err != nil {
+		return fmt.Errorf("decode proof_commitment: %w", err)
+	}
+	R, err := classical.G1FromBytes(rb)
+	if err != nil {
+		return fmt.Errorf("deserialize proof_commitment: %w", err)
+	}
+	sb, err := base64.StdEncoding.DecodeString(wire.ProofResponse)
+	if err != nil {
+		return fmt.Errorf("decode proof_response: %w", err)
+	}
+	s, err := classical.ScalarFromBytes(sb)
+	if err != nil {
+		return fmt.Errorf("deserialize proof_response: %w", err)
+	}
+	attrs, err := base64.StdEncoding.DecodeString(wire.Attributes)
+	if err != nil {
+		return fmt.Errorf("decode attributes: %w", err)
+	}
+	var gid [32]byte
+	if wire.SigningGroupID != "" {
+		gidRaw, err := hex.DecodeString(wire.SigningGroupID)
+		if err != nil {
+			return fmt.Errorf("decode signing_group_id: %w", err)
+		}
+		if len(gidRaw) != 32 {
+			return fmt.Errorf("signing_group_id must be 32 bytes")
+		}
+		copy(gid[:], gidRaw)
+	}
+
+	req := &credential.IssuanceRequest{
+		KeyCommitment: K,
+		Proof: credential.IssuanceProof{
+			Commitment: R,
+			Response:   s,
+		},
+		Attributes:     attrs,
+		ExpiryTime:     wire.ExpiryTime,
+		KeyShareIndex:  wire.KeyShareIndex,
+		SigningGroupID: gid,
+	}
+
+	sig, err := credential.IssueCredentialSign(kp2, req)
+	if err != nil {
+		return fmt.Errorf("IssueCredentialSign failed: %w", err)
+	}
+	s1, err := classical.G1ToBytes(sig.Sigma1)
+	if err != nil {
+		return err
+	}
+	s2, err := classical.G1ToBytes(sig.Sigma2)
+	if err != nil {
+		return err
+	}
+	outWire := issuanceSignatureWire{
+		Sigma1: base64.StdEncoding.EncodeToString(s1),
+		Sigma2: base64.StdEncoding.EncodeToString(s2),
+	}
+	blob, err := json.MarshalIndent(outWire, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(out, blob, 0600); err != nil {
+		return err
+	}
+	fmt.Printf("Blind signature saved to: %s\n", out)
+	return nil
+}
+
 // generateKeys generates a new issuer key pair
 func generateKeys() error {
-	keyPair, err := classical.GeneratePSKeyPair()
+	keyPair2, err := classical.GeneratePSKeyPair2()
 	if err != nil {
 		return fmt.Errorf("failed to generate key pair: %w", err)
 	}
 
-	publicXBytes, err := classical.G2ToBytes(keyPair.PublicX)
+	publicXBytes, err := classical.G2ToBytes(keyPair2.PublicX)
 	if err != nil {
 		return fmt.Errorf("failed to serialize public key X: %w", err)
 	}
-	publicYBytes, err := classical.G2ToBytes(keyPair.PublicY)
+	publicY1Bytes, err := classical.G2ToBytes(keyPair2.PublicY1)
 	if err != nil {
-		return fmt.Errorf("failed to serialize public key Y: %w", err)
+		return fmt.Errorf("failed to serialize public key Y1: %w", err)
+	}
+	publicY2Bytes, err := classical.G2ToBytes(keyPair2.PublicY2)
+	if err != nil {
+		return fmt.Errorf("failed to serialize public key Y2: %w", err)
 	}
 
-	privateXBytes, err := classical.ScalarToBytes(keyPair.PrivateX)
+	privateXBytes, err := classical.ScalarToBytes(keyPair2.PrivateX)
 	if err != nil {
 		return fmt.Errorf("failed to serialize private X: %w", err)
 	}
-	privateYBytes, err := classical.ScalarToBytes(keyPair.PrivateY)
+	privateY1Bytes, err := classical.ScalarToBytes(keyPair2.PrivateY1)
 	if err != nil {
-		return fmt.Errorf("failed to serialize private Y: %w", err)
+		return fmt.Errorf("failed to serialize private Y1: %w", err)
+	}
+	privateY2Bytes, err := classical.ScalarToBytes(keyPair2.PrivateY2)
+	if err != nil {
+		return fmt.Errorf("failed to serialize private Y2: %w", err)
 	}
 
 	keyData := map[string]interface{}{
 		"version":   "1.0",
-		"algorithm": "PS-BLS12-381",
+		"algorithm": "PS2-BLS12-381",
 		"public_x":  base64.StdEncoding.EncodeToString(publicXBytes),
-		"public_y":  base64.StdEncoding.EncodeToString(publicYBytes),
+		"public_y1":  base64.StdEncoding.EncodeToString(publicY1Bytes),
+		"public_y2":  base64.StdEncoding.EncodeToString(publicY2Bytes),
 		"private_x": base64.StdEncoding.EncodeToString(privateXBytes[:]),
-		"private_y": base64.StdEncoding.EncodeToString(privateYBytes[:]),
+		"private_y1": base64.StdEncoding.EncodeToString(privateY1Bytes[:]),
+		"private_y2": base64.StdEncoding.EncodeToString(privateY2Bytes[:]),
 		"created_at": time.Now().Unix(),
 	}
 
@@ -183,11 +318,84 @@ func generateKeys() error {
 	fmt.Printf("Issuer key pair generated and saved\n")
 	fmt.Printf("   Key file: %s\n", *keyFile)
 	fmt.Printf("   Public key X size: %d bytes\n", len(publicXBytes))
-	fmt.Printf("   Public key Y size: %d bytes\n", len(publicYBytes))
+	fmt.Printf("   Public key Y1 size: %d bytes\n", len(publicY1Bytes))
+	fmt.Printf("   Public key Y2 size: %d bytes\n", len(publicY2Bytes))
 	fmt.Printf("   Private key X size: %d bytes\n", len(privateXBytes))
-	fmt.Printf("   Private key Y size: %d bytes\n", len(privateYBytes))
+	fmt.Printf("   Private key Y1 size: %d bytes\n", len(privateY1Bytes))
+	fmt.Printf("   Private key Y2 size: %d bytes\n", len(privateY2Bytes))
 
 	return nil
+}
+
+func loadIssuerKeyPair2(filename string) (*classical.PSKeyPair2, error) {
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read key file: %w", err)
+	}
+	var keyData map[string]interface{}
+	if err := json.Unmarshal(data, &keyData); err != nil {
+		return nil, fmt.Errorf("failed to parse key file: %w", err)
+	}
+	read := func(name string) ([]byte, error) {
+		v, ok := keyData[name].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing %s", name)
+		}
+		return base64.StdEncoding.DecodeString(v)
+	}
+	publicXBytes, err := read("public_x")
+	if err != nil {
+		return nil, err
+	}
+	publicY1Bytes, err := read("public_y1")
+	if err != nil {
+		return nil, err
+	}
+	publicY2Bytes, err := read("public_y2")
+	if err != nil {
+		return nil, err
+	}
+	privateXBytes, err := read("private_x")
+	if err != nil {
+		return nil, err
+	}
+	privateY1Bytes, err := read("private_y1")
+	if err != nil {
+		return nil, err
+	}
+	privateY2Bytes, err := read("private_y2")
+	if err != nil {
+		return nil, err
+	}
+	pubX, err := classical.G2FromBytes(publicXBytes)
+	if err != nil {
+		return nil, err
+	}
+	pubY1, err := classical.G2FromBytes(publicY1Bytes)
+	if err != nil {
+		return nil, err
+	}
+	pubY2, err := classical.G2FromBytes(publicY2Bytes)
+	if err != nil {
+		return nil, err
+	}
+	privX, err := classical.ScalarFromBytes(privateXBytes)
+	if err != nil {
+		return nil, err
+	}
+	privY1, err := classical.ScalarFromBytes(privateY1Bytes)
+	if err != nil {
+		return nil, err
+	}
+	privY2, err := classical.ScalarFromBytes(privateY2Bytes)
+	if err != nil {
+		return nil, err
+	}
+	return &classical.PSKeyPair2{
+		PrivateX: privX, PrivateY1: privY1, PrivateY2: privY2,
+		PublicX: pubX, PublicY1: pubY1, PublicY2: pubY2,
+		PublicY1G1: classical.ScalarMult(privY1, classical.G1Generator()),
+	}, nil
 }
 
 // revokeCredential revokes a credential by adding it to revocation list
@@ -214,9 +422,14 @@ func revokeCredential() error {
 
 	// Parse revocation tag (hex)
 	var credID [32]byte
-	if _, err := fmt.Sscanf(tagHex, "%x", &credID); err != nil {
-		return fmt.Errorf("invalid revocation tag format: %w", err)
+	rawTag, err := hex.DecodeString(tagHex)
+	if err != nil {
+		return fmt.Errorf("invalid revocation tag format (expected hex): %w", err)
 	}
+	if len(rawTag) != 32 {
+		return fmt.Errorf("invalid revocation tag length: got %d bytes, expected 32", len(rawTag))
+	}
+	copy(credID[:], rawTag)
 
 	// Add to revocation list
 	rl.Add(credID)
@@ -275,7 +488,11 @@ func loadIssuerKeyPair(filename string) (*classical.PSKeyPair, error) {
 	}
 	publicYB64, ok := keyData["public_y"].(string)
 	if !ok {
-		return nil, fmt.Errorf("invalid key file format: public_y not found or not a string")
+		// Path B key files store public_y1/public_y2; use y1 for legacy consumers.
+		publicYB64, ok = keyData["public_y1"].(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid key file format: public_y/public_y1 not found or not a string")
+		}
 	}
 
 	publicXBytes, err := base64.StdEncoding.DecodeString(publicXB64)
@@ -303,7 +520,11 @@ func loadIssuerKeyPair(filename string) (*classical.PSKeyPair, error) {
 	}
 	privateYB64, ok := keyData["private_y"].(string)
 	if !ok {
-		return nil, fmt.Errorf("invalid key file format: private_y not found or not a string")
+		// Path B key files store private_y1/private_y2; use y1 for legacy consumers.
+		privateYB64, ok = keyData["private_y1"].(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid key file format: private_y/private_y1 not found or not a string")
+		}
 	}
 
 	privateXBytes, err := base64.StdEncoding.DecodeString(privateXB64)

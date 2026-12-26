@@ -198,6 +198,25 @@ func compileAndPersistGroth16KeysIfNeeded(dir string) (nonRevocationKeys, error)
 	if err != nil {
 		return nonRevocationKeys{}, fmt.Errorf("compile non-revocation circuit (classical): %w", err)
 	}
+	// ╔══════════════════════════════════════════════════════════════════════════╗
+	// ║  SECURITY WARNING — IN-PROCESS TRUSTED SETUP (TOXIC WASTE IN MEMORY)  ║
+	// ╠══════════════════════════════════════════════════════════════════════════╣
+	// ║  groth16.Setup produces a secret trapdoor τ (the "toxic waste").       ║
+	// ║  Knowledge of τ allows forging a valid proof for ANY public input,     ║
+	// ║  including proving non-revocation for a credential that IS revoked.    ║
+	// ║                                                                        ║
+	// ║  In this implementation τ is generated in-process and discarded by    ║
+	// ║  the garbage collector — it is never written to disk. However, any    ║
+	// ║  process with access to this binary at setup time (debuggers, core    ║
+	// ║  dumps, memory-mapped files, a compromised runtime) can extract τ and  ║
+	// ║  permanently break the non-revocation ZK argument for these keys.     ║
+	// ║                                                                        ║
+	// ║  For a RESEARCH PROTOTYPE this risk is accepted. For production use:  ║
+	// ║    1. Run a multi-party trusted setup (e.g. Zcash Powers-of-Tau) to  ║
+	// ║       ensure τ is destroyed if at least one participant is honest.     ║
+	// ║    2. Or replace Groth16 with a transparent proof system (e.g.        ║
+	// ║       STARK, Bulletproofs) that has no trusted setup at all.          ║
+	// ╚══════════════════════════════════════════════════════════════════════════╝
 	log.Printf("tsig: Groth16 non-revocation: running trusted setup (high CPU/RAM; do not interrupt)...")
 	pk, vk, err := groth16.Setup(ccs)
 	if err != nil {

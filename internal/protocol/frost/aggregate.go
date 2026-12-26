@@ -29,6 +29,10 @@ func Aggregate(
 	if groupPK == nil {
 		return nil, fmt.Errorf("frost: nil group public key")
 	}
+	if len(partialSigs) != len(commitmentList) {
+		return nil, fmt.Errorf("frost: partial signature count %d does not match commitment list length %d",
+			len(partialSigs), len(commitmentList))
+	}
 
 	sorted := sortedCommitments(commitmentList)
 
@@ -48,6 +52,14 @@ func Aggregate(
 	}
 
 	participants := participantIndices(sorted)
+
+	seenPartial := make(map[uint16]struct{}, len(partialSigs))
+	for _, sig := range partialSigs {
+		if _, dup := seenPartial[sig.Index]; dup {
+			return nil, fmt.Errorf("frost: duplicate partial signature index %d", sig.Index)
+		}
+		seenPartial[sig.Index] = struct{}{}
+	}
 
 	// Index public keys by participant identifier for O(1) lookup.
 	pkIndex := make(map[uint16]group.Element, len(pubKeys))
