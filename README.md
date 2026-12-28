@@ -12,8 +12,8 @@ The current protocol path is `internal/protocol/tsig` and `cmd/tsig-measure`. Th
 
 ```bash
 go version
-git clone <URL>
-cd <repo-directory>
+git clone https://github.com/Ash-OblivionKey/Anonymous-Threshold-Signing-Protocol.git
+cd Anonymous-Threshold-Signing-Protocol
 go mod download
 ```
 
